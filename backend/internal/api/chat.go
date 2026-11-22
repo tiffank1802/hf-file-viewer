@@ -49,9 +49,16 @@ const (
 	nvidiaMissingNote  = "L’analyse rédigée par l’IA n’est pas activée sur ce serveur. Tu peux déjà ouvrir les documents proposés."
 )
 
+const (
+	chatSurfaceReader  = "reader"
+	chatSurfaceLibrary = "library"
+)
+
 type chatRequest struct {
 	Message        string               `json:"message"`
 	Intent         string               `json:"intent"`
+	Surface        string               `json:"surface,omitempty"`
+	Persist        *bool                `json:"persist,omitempty"`
 	Scope          *chatScope           `json:"scope,omitempty"`
 	ContextPath    string               `json:"contextPath"`
 	ConversationID string               `json:"conversationId"`
@@ -59,6 +66,44 @@ type chatRequest struct {
 	Model          string               `json:"model"`
 	History        []chatTurn           `json:"history"`
 	Catalog        []catalog.BucketItem `json:"catalog"`
+}
+
+// validate checks the explicit chat contract at the HTTP boundary. Unknown
+// surfaces are rejected instead of silently falling back to library behavior.
+func (body chatRequest) validate() error {
+	switch body.Surface {
+	case "", chatSurfaceReader, chatSurfaceLibrary:
+		return nil
+	default:
+		return &codedHTTPError{
+			status:  http.StatusBadRequest,
+			code:    "invalid_chat_surface",
+			message: `The surface field must be "reader" or "library".`,
+		}
+	}
+}
+
+// chatPersists resolves the persistence flag. A PDF scope is private to the
+// reader: the server never saves it, whatever the client declares in surface
+// or persist. The source revision on the study is set only by the PDF path,
+// so both checks are derived from server-side state. A nil Persist only keeps
+// the legacy inference for older clients without an explicit surface: an
+// explicit reader never saves, even when its Docling study is structured.
+func chatPersists(body chatRequest, study *documentStudy) bool {
+	if (study != nil && study.SourceRevision != "") || body.Scope.isPDFScope() {
+		return false
+	}
+	if body.Persist != nil {
+		return *body.Persist
+	}
+	switch body.Surface {
+	case chatSurfaceReader:
+		return false
+	case chatSurfaceLibrary:
+		return true
+	default:
+		return study == nil || study.SourceRevision == ""
+	}
 }
 
 type chatTurn struct {
@@ -242,6 +287,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err := body.validate(); err != nil {
+		return err
+	}
 	message := strings.TrimSpace(body.Message)
 	switch {
 	case message == "":
@@ -273,7 +321,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) error {
 				break
 			}
 		}
-		pdfScope := body.Scope.SourceRevision != "" || body.Scope.Page != 0 || body.Scope.PDFContext != nil || (body.Scope.Anchor != nil && body.Scope.Anchor.SchemaVersion == pdfAnchorSchema)
+		pdfScope := body.Scope.isPDFScope()
 		if pdfScope {
 			// Never authorize a client-supplied catalog hint as a PDF source.
 			query := r.Clone(r.Context())
@@ -315,13 +363,13 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) error {
 	if len(chat.Tokens(message)) == 0 && scopedItem == nil {
 		answer := "Formule une question avec une matière, une année (3A, 4A, 5A) ou TOEIC."
 		_ = writeSSE(w, "delta", map[string]string{"text": answer})
-		s.finishChat(w, r, body.ConversationID, message, chatDraft{answer: answer, engine: "local"}, contextPath, nil, study)
+		s.finishChat(w, r, body, message, chatDraft{answer: answer, engine: "local"}, contextPath, nil, study)
 		return nil
 	}
 	if len(items) == 0 {
 		answer := "La bibliothèque n’est pas encore indexée. Réessaie dans un instant."
 		_ = writeSSE(w, "delta", map[string]string{"text": answer})
-		s.finishChat(w, r, body.ConversationID, message, chatDraft{answer: answer, engine: "local"}, contextPath, nil, study)
+		s.finishChat(w, r, body, message, chatDraft{answer: answer, engine: "local"}, contextPath, nil, study)
 		return nil
 	}
 
@@ -384,16 +432,16 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) error {
 	if study != nil && study.SourceRevision != "" {
 		history = nil // Earlier turns may reference pages outside the current scope.
 	}
-	draft := s.composeAnswer(r.Context(), w, message, contextPath, history, hits, body.Provider, body.Model, profile, study)
-	s.finishChat(w, r, body.ConversationID, message, draft, contextPath, hits, study)
+	draft := s.composeAnswer(r.Context(), w, message, contextPath, history, hits, body.Provider, body.Model, profile, study, body.Surface)
+	s.finishChat(w, r, body, message, draft, contextPath, hits, study)
 	return nil
 }
 
-func (s *Server) finishChat(w http.ResponseWriter, r *http.Request, conversationID, question string, draft chatDraft, contextPath string, hits []chat.Hit, study *documentStudy) {
+func (s *Server) finishChat(w http.ResponseWriter, r *http.Request, body chatRequest, question string, draft chatDraft, contextPath string, hits []chat.Hit, study *documentStudy) {
 	hits = promoteMentioned(draft.answer, hits)
 	saved := chatSave{}
-	if study == nil || study.SourceRevision == "" {
-		saved = s.rememberChat(r, conversationID, question, draft.answer, contextPath, hits)
+	if chatPersists(body, study) {
+		saved = s.rememberChat(r, body.ConversationID, question, draft.answer, contextPath, hits)
 	}
 	payload := map[string]any{
 		"answer":         draft.answer,
@@ -662,7 +710,7 @@ type chatDraft struct {
 	degraded  bool // vrai quand un moteur a échoué : relancer peut réussir
 }
 
-func (s *Server) composeAnswer(ctx context.Context, w http.ResponseWriter, message, contextPath string, history []chatTurn, hits []chat.Hit, providerID, modelOverride string, profile chat.Profile, study *documentStudy) chatDraft {
+func (s *Server) composeAnswer(ctx context.Context, w http.ResponseWriter, message, contextPath string, history []chatTurn, hits []chat.Hit, providerID, modelOverride string, profile chat.Profile, study *documentStudy, surface string) chatDraft {
 	providers := s.chatCandidates(providerID, modelOverride)
 	if len(hits) == 0 {
 		answer := "Je n’ai pas trouvé de document qui corresponde. Essaie avec le nom d’un cours, une année (3A, 4A, 5A) ou TOEIC."
@@ -695,7 +743,7 @@ func (s *Server) composeAnswer(ctx context.Context, w http.ResponseWriter, messa
 		}
 		attemptedID = provider.id
 		attemptedModel = provider.model
-		draft, err := s.draftWithProvider(ctx, w, message, contextPath, history, hits, provider, profile, remaining, study)
+		draft, err := s.draftWithProvider(ctx, w, message, contextPath, history, hits, provider, profile, remaining, study, surface)
 		if err == nil {
 			return draft
 		}
@@ -725,7 +773,7 @@ func (s *Server) composeAnswer(ctx context.Context, w http.ResponseWriter, messa
 // draftWithProvider interroge un moteur. Si le modèle a épuisé son budget de
 // jetons en réfléchissant, une seconde tentative lui en laisse davantage
 // avant de passer au moteur suivant.
-func (s *Server) draftWithProvider(ctx context.Context, w http.ResponseWriter, message, contextPath string, history []chatTurn, hits []chat.Hit, provider *chatProvider, profile chat.Profile, budget time.Duration, study *documentStudy) (chatDraft, error) {
+func (s *Server) draftWithProvider(ctx context.Context, w http.ResponseWriter, message, contextPath string, history []chatTurn, hits []chat.Hit, provider *chatProvider, profile chat.Profile, budget time.Duration, study *documentStudy, surface string) (chatDraft, error) {
 	var lastErr error
 	started := time.Now()
 	truncated := false
@@ -774,7 +822,7 @@ func (s *Server) draftWithProvider(ctx context.Context, w http.ResponseWriter, m
 		var streamed strings.Builder
 		stats := &completionStats{}
 		announced := false
-		err := s.streamChatCompletion(attemptCtx, provider, s.nvidiaMessages(message, contextPath, history, hits, profile, study), completionOptions{
+		err := s.streamChatCompletion(attemptCtx, provider, s.nvidiaMessages(message, contextPath, history, hits, profile, study, surface), completionOptions{
 			maxTokens: tokens,
 			effort:    effort,
 		}, func(delta string) error {
@@ -924,10 +972,23 @@ func (s *Server) chatCandidates(providerID, modelOverride string) []*chatProvide
 	return ready
 }
 
-func (s *Server) nvidiaMessages(message, contextPath string, history []chatTurn, hits []chat.Hit, profile chat.Profile, study *documentStudy) []nvidiaMessage {
+// usesStudyPrompt is the single predicate for the study prompt contract.
+// studySystemPrompt instructs the model to answer from <PREUVES> only, so the
+// user message must use studyDocumentPrompt whenever that persona is active,
+// including a cold start or a scanned PDF with no evidence. Requests without
+// a surface keep the legacy ready() rule so old clients are unaffected.
+func usesStudyPrompt(study *documentStudy, surface string) bool {
+	return study != nil && (surface == chatSurfaceReader || (surface != chatSurfaceLibrary && study.ready()))
+}
+
+// nvidiaMessages chooses the persona from the explicit surface, not from
+// Docling availability. Requests without a surface keep the legacy rule so
+// old clients are unaffected during the transition.
+func (s *Server) nvidiaMessages(message, contextPath string, history []chatTurn, hits []chat.Hit, profile chat.Profile, study *documentStudy, surface string) []nvidiaMessage {
 	messages := make([]nvidiaMessage, 0, len(history)+2)
+	studyPrompt := usesStudyPrompt(study, surface)
 	switch {
-	case study != nil && study.ready():
+	case studyPrompt:
 		messages = append(messages, nvidiaMessage{Role: "system", Content: studySystemPrompt})
 	case profile.Synthesis:
 		messages = append(messages, nvidiaMessage{Role: "system", Content: chatSynthesisPrompt})
@@ -938,7 +999,7 @@ func (s *Server) nvidiaMessages(message, contextPath string, history []chatTurn,
 		messages = append(messages, nvidiaMessage{Role: turn.Role, Content: turn.Content})
 	}
 	prompt := documentPrompt(message, contextPath, hits, profile)
-	if study != nil && study.ready() {
+	if studyPrompt {
 		prompt = studyDocumentPrompt(message, study)
 	}
 	messages = append(messages, nvidiaMessage{Role: "user", Content: prompt})

@@ -1,0 +1,290 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"enise-docs/backend/internal/catalog"
+	"enise-docs/backend/internal/chat"
+	"enise-docs/backend/internal/config"
+	"enise-docs/backend/internal/reader"
+)
+
+func TestChatRejectsUnknownSurface(t *testing.T) {
+	for _, surface := range []string{"pdf", "global", "READER", "library ", "reader,library"} {
+		t.Run(surface, func(t *testing.T) {
+			server := New(config.Config{BucketID: "ktongue/ENISE-SITE", HFOrigin: "http://127.0.0.1:1"})
+			response := postChat(t, server, `{"message":"bonjour","surface":`+mustJSON(t, surface)+`}`)
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("status %d: %s", response.Code, response.Body.String())
+			}
+			var payload map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload["code"] != "invalid_chat_surface" || !strings.Contains(payload["error"], "reader") || !strings.Contains(payload["error"], "library") {
+				t.Fatalf("error payload = %#v", payload)
+			}
+		})
+	}
+}
+
+func TestChatSurfaceAndPersistOverrideSavedFlag(t *testing.T) {
+	tests := []struct {
+		name        string
+		body        string
+		wantAttempt bool
+	}{
+		{"reader does not save", `{"message":"listening","surface":"reader","persist":false}`, false},
+		{"library saves", `{"message":"listening","surface":"library","persist":true}`, true},
+		{"legacy keeps inference", `{"message":"listening"}`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := chatSaveTestServer(t)
+			response := postChatWithCookie(t, server, tt.body)
+			if response.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", response.Code, response.Body.String())
+			}
+			done := eventObject(t, parseSSE(t, response.Body.String()), "done")
+			saveError, _ := done["saveError"].(string)
+			if tt.wantAttempt && !strings.Contains(saveError, "Session non reconnue") {
+				t.Fatalf("save was not attempted: %#v", done)
+			}
+			if !tt.wantAttempt && saveError != "" {
+				t.Fatalf("reader thread was saved: %#v", done)
+			}
+		})
+	}
+}
+
+func TestChatPersistHonorsExplicitReaderSurface(t *testing.T) {
+	revision := "sha256:" + strings.Repeat("a", 64)
+	pdfStudy := &documentStudy{SourceRevision: revision}
+	structured := &documentStudy{KnowledgeSource: "docling"}
+	valueTrue, valueFalse := true, false
+	pdfScope := &chatScope{Type: "document", SourcePath: "GM/cours.pdf", SourceRevision: revision}
+	tests := []struct {
+		name  string
+		body  chatRequest
+		study *documentStudy
+		want  bool
+	}{
+		{"reader explicit false", chatRequest{Surface: chatSurfaceReader, Persist: &valueFalse}, nil, false},
+		{"reader explicit true cannot save a PDF study", chatRequest{Surface: chatSurfaceReader, Persist: &valueTrue, Scope: pdfScope}, pdfStudy, false},
+		{"library explicit true cannot save a PDF study", chatRequest{Surface: chatSurfaceLibrary, Persist: &valueTrue}, pdfStudy, false},
+		{"library explicit true cannot save a PDF scope", chatRequest{Surface: chatSurfaceLibrary, Persist: &valueTrue, Scope: pdfScope}, structured, false},
+		{"reader explicit true cannot save a PDF page scope", chatRequest{Surface: chatSurfaceReader, Persist: &valueTrue, Scope: &chatScope{Type: "document", SourcePath: "GM/cours.pdf", Page: 2}}, structured, false},
+		{"legacy PDF scope", chatRequest{}, pdfStudy, false},
+		{"legacy library scope", chatRequest{}, structured, true},
+		{"reader without persist cannot save a PDF study", chatRequest{Surface: chatSurfaceReader}, pdfStudy, false},
+		{"reader without persist cannot save a structured study", chatRequest{Surface: chatSurfaceReader}, structured, false},
+		{"library without persist keeps saving a structured study", chatRequest{Surface: chatSurfaceLibrary}, structured, true},
+		{"reader explicit true keeps saving a structured study", chatRequest{Surface: chatSurfaceReader, Persist: &valueTrue}, structured, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := chatPersists(tt.body, tt.study); got != tt.want {
+				t.Errorf("persists = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestChatPDFScopeIsNeverSavedEvenWhenPersistTrue(t *testing.T) {
+	server, _ := newPDFReaderTestServer(t)
+	var saveAttempts atomic.Int32
+	appwrite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/account") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"$id":"user-1","email":"student@example.test"}`))
+			return
+		}
+		saveAttempts.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"message":"account unavailable"}`))
+	}))
+	t.Cleanup(appwrite.Close)
+	server.cfg.AppwriteEndpoint = appwrite.URL + "/v1"
+	server.cfg.AppwriteConversationsTable = "conversations"
+	server.cfg.AppwriteMessagesTable = "messages"
+
+	revision := strongETagRevision(`"revision-a"`)
+	for _, surface := range []string{chatSurfaceReader, chatSurfaceLibrary} {
+		saveAttempts.Store(0)
+		anchor := testPDFAnchor(revision)
+		body := map[string]any{
+			"message":  "Explique la sélection",
+			"intent":   "explain-selection",
+			"surface":  surface,
+			"persist":  true,
+			"scope":    chatScope{Type: "document", SourcePath: "GM/cours.pdf", SourceRevision: revision, Anchor: &anchor},
+		}
+		response := pdfTestRequest(server, http.MethodPost, "/api/chat", body, "test-session")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", surface, response.Code, response.Body.String())
+		}
+		done := eventObject(t, parseSSE(t, response.Body.String()), "done")
+		if saved, _ := done["saved"].(bool); saved {
+			t.Fatalf("%s: PDF scope was saved: %#v", surface, done)
+		}
+		if err, _ := done["saveError"].(string); err != "" {
+			t.Fatalf("%s: PDF scope triggered a save attempt: %#v", surface, done)
+		}
+		if count := saveAttempts.Load(); count != 0 {
+			t.Fatalf("%s: %d chat save requests reached Appwrite", surface, count)
+		}
+	}
+}
+
+func TestReaderPersonaDoesNotDependOnDocling(t *testing.T) {
+	evidence := []reader.Evidence{{CitationID: "S1", Text: "Une preuve."}}
+	ready := &documentStudy{KnowledgeSource: "docling", Retrieval: reader.Retrieval{Evidence: evidence}}
+	fallback := &documentStudy{KnowledgeSource: "source-fallback", Status: "artifact-unavailable"}
+	for _, surface := range []string{chatSurfaceReader, chatSurfaceLibrary} {
+		withDocling := nvidiaMessages("Que dit le cours ?", "", nil, nil, chat.Profile{}, ready, surface)
+		withoutDocling := nvidiaMessages("Que dit le cours ?", "", nil, nil, chat.Profile{}, fallback, surface)
+		if withDocling[0].Content != withoutDocling[0].Content {
+			t.Errorf("%s: system prompt changed with Docling availability:\n%s\n---\n%s", surface, withDocling[0].Content, withoutDocling[0].Content)
+		}
+	}
+	readerMessages := nvidiaMessages("Que dit le cours ?", "", nil, nil, chat.Profile{}, fallback, chatSurfaceReader)
+	if readerMessages[0].Content != studySystemPrompt {
+		t.Fatalf("reader must keep the document persona when Docling is unavailable: %q", readerMessages[0].Content)
+	}
+}
+
+func TestStudyPersonaAndUserPromptShareTheSamePredicate(t *testing.T) {
+	evidence := []reader.Evidence{{CitationID: "S1", Text: "Une preuve."}}
+	ready := &documentStudy{KnowledgeSource: "docling", Retrieval: reader.Retrieval{Evidence: evidence}}
+	noEvidence := &documentStudy{KnowledgeSource: "source-fallback", Status: "artifact-unavailable"}
+	tests := []struct {
+		name      string
+		surface   string
+		study     *documentStudy
+		wantStudy bool
+	}{
+		{"reader with evidence", chatSurfaceReader, ready, true},
+		{"reader on a cold start", chatSurfaceReader, noEvidence, true},
+		{"library with a scoped study", chatSurfaceLibrary, ready, false},
+		{"legacy request with a ready study", "", ready, true},
+		{"legacy request without evidence", "", noEvidence, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			messages := nvidiaMessages("Que dit le cours ?", "", nil, nil, chat.Profile{}, tt.study, tt.surface)
+			if len(messages) != 2 {
+				t.Fatalf("got %d messages, want 2", len(messages))
+			}
+			systemStudy := messages[0].Content == studySystemPrompt
+			userStudy := strings.Contains(messages[1].Content, "<PREUVES>")
+			if systemStudy != tt.wantStudy || userStudy != tt.wantStudy {
+				t.Fatalf("persona study = %v, user prompt study = %v, want both %v", systemStudy, userStudy, tt.wantStudy)
+			}
+		})
+	}
+}
+
+func TestReaderContractKeepsNotesAndPDFHistoryOutOfPrompt(t *testing.T) {
+	server, _ := newPDFReaderTestServer(t)
+	var prompt strings.Builder
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Messages []nvidiaMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+			return
+		}
+		for _, message := range payload.Messages {
+			prompt.WriteString(message.Content)
+			prompt.WriteByte('\n')
+		}
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Une réponse [S1].\"}}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer llm.Close()
+	server.cfg.NvidiaAPIKey = "test-key"
+	server.cfg.NvidiaAPIBase = llm.URL + "/v1"
+	server.cfg.NvidiaModel = "meta/llama-3.1-8b-instruct"
+
+	revision := strongETagRevision(`"revision-a"`)
+	anchor := testPDFAnchor(revision)
+	// PDFContext is a typed scope field: when an anchor is present, the server
+	// uses the selected passage only and must ignore these private passages.
+	body := map[string]any{
+		"message":  "Explique la sélection",
+		"intent":   "explain-selection",
+		"surface":  chatSurfaceReader,
+		"persist":  false,
+		"scope":    chatScope{
+			Type: "document", SourcePath: "GM/cours.pdf", SourceRevision: revision, Anchor: &anchor,
+			PDFContext: &pdfChatContext{
+				IndexedPages: 1, TotalPages: 1, Complete: true,
+				Passages: []pdfChatPassage{{Page: 1, Text: "Note privée à ne pas transmettre", Origin: "pdf-text"}},
+			},
+		},
+		"history":  []chatTurn{{Role: "user", Content: "Secret de l’historique PDF"}},
+	}
+	response := pdfTestRequest(server, http.MethodPost, "/api/chat", body, "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", response.Code, response.Body.String())
+	}
+	for _, secret := range []string{"Secret de l’historique PDF", "Note privée à ne pas transmettre"} {
+		if strings.Contains(prompt.String(), secret) || strings.Contains(response.Body.String(), secret) {
+			t.Fatalf("private content leaked into prompt or stream: %s", prompt.String())
+		}
+	}
+}
+
+func mustJSON(t *testing.T, value string) string {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func chatSaveTestServer(t *testing.T) *Server {
+	t.Helper()
+	appwrite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"message":"account unavailable"}`))
+	}))
+	t.Cleanup(appwrite.Close)
+	server := New(config.Config{
+		BucketID:                  "ktongue/ENISE-SITE",
+		HFOrigin:                  "http://127.0.0.1:1",
+		AppwriteEnabled:           true,
+		AppwriteEndpoint:          appwrite.URL + "/v1",
+		AppwriteProjectID:         "test-project",
+		AppwriteDatabaseID:        "test-db",
+		AppwriteConversationsTable: "conversations",
+		AppwriteMessagesTable:     "messages",
+	})
+	size := int64(4)
+	server.cache.SetIndex(&catalog.IndexDocument{
+		BucketID: "ktongue/ENISE-SITE",
+		Complete: true,
+		Items:    []catalog.BucketItem{{Type: "file", Path: "TOEIC/listening.mp3", Size: &size}},
+	}, time.Hour, time.Hour)
+	return server
+}
+
+func postChatWithCookie(t *testing.T, server *Server, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session-token"})
+	server.ServeHTTP(response, request)
+	return response
+}

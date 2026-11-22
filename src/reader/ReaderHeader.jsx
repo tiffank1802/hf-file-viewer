@@ -1,0 +1,81 @@
+import {
+  FiBookOpen,
+  FiChevronLeft,
+  FiColumns,
+  FiFileText,
+  FiMinus,
+  FiPlus,
+  FiSidebar,
+  FiX,
+} from 'react-icons/fi';
+
+/** Reader top bar: document title, mode/page/zoom controls and panel toggles. */
+export default function ReaderHeader({
+  title,
+  path,
+  pdfAvailable,
+  structuredReady,
+  pdfView,
+  page,
+  pageCount,
+  zoom,
+  onZoom,
+  onPage,
+  sidebarOpen,
+  assistantOpen,
+  onClose,
+  onSelectViewMode,
+  onToggleSidebar,
+  onToggleAssistant,
+}) {
+  return (
+    <header className="reader-header">
+      <button type="button" onClick={onClose} aria-label="Revenir à la bibliothèque"><FiChevronLeft aria-hidden="true" /></button>
+      <div className="reader-title">
+        <FiBookOpen aria-hidden="true" />
+        <span><strong>{title}</strong><small>{path}</small></span>
+      </div>
+      <div className="reader-center-controls">
+        {pdfAvailable && structuredReady && (
+          <div className="reader-mode-switch" role="group" aria-label="Mode de lecture">
+            <button type="button" aria-pressed={pdfView} className={pdfView ? 'active' : ''} onClick={() => onSelectViewMode('pdf')}><FiBookOpen aria-hidden="true" /> PDF</button>
+            <button type="button" aria-pressed={!pdfView} className={!pdfView ? 'active' : ''} onClick={() => onSelectViewMode('structured')}><FiFileText aria-hidden="true" /> Structuré</button>
+          </div>
+        )}
+        {pdfView ? (
+          <div className="reader-page-controls">
+            <label>
+              <span className="sr-only">Page</span>
+              <input type="number" min="1" max={pageCount || undefined} value={page} onChange={(event) => onPage(event.target.value)} />
+            </label>
+            <span>/ {pageCount || '—'}</span>
+            <button type="button" onClick={() => onZoom((value) => Math.max(0.5, value - 0.1))} aria-label="Réduire le zoom"><FiMinus /></button>
+            <span>{Math.round(zoom * 100)} %</span>
+            <button type="button" onClick={() => onZoom((value) => Math.min(2.2, value + 0.1))} aria-label="Augmenter le zoom"><FiPlus /></button>
+          </div>
+        ) : (
+          <span className="reader-structured-label"><FiFileText aria-hidden="true" /> Lecture accessible</span>
+        )}
+      </div>
+      <div className="reader-header-actions">
+        <button
+          type="button"
+          className={sidebarOpen ? 'active' : ''}
+          onClick={onToggleSidebar}
+          aria-label={sidebarOpen ? 'Masquer le plan et les notes' : 'Afficher le plan et les notes'}
+          aria-expanded={sidebarOpen}
+          aria-controls="reader-sidebar-panel"
+        ><FiSidebar aria-hidden="true" /><span>Notes</span></button>
+        <button
+          type="button"
+          className={assistantOpen ? 'active' : ''}
+          onClick={onToggleAssistant}
+          aria-label={assistantOpen ? 'Masquer l’assistant' : 'Afficher l’assistant'}
+          aria-expanded={assistantOpen}
+          aria-controls="reader-assistant-panel"
+        ><FiColumns aria-hidden="true" /><span>Assistant</span></button>
+        <button type="button" onClick={onClose} aria-label="Fermer le lecteur"><FiX /></button>
+      </div>
+    </header>
+  );
+}

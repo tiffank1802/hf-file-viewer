@@ -21,10 +21,28 @@ func applyAPISecurity(header http.Header) {
 	header.Set("X-Backend", "go")
 }
 
+// codedHTTPError adds a stable machine-readable code to the usual error
+// payload. It is used for request-contract violations that clients must be
+// able to distinguish from other 400 responses.
+type codedHTTPError struct {
+	status  int
+	code    string
+	message string
+}
+
+func (e *codedHTTPError) Error() string {
+	return e.message
+}
+
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var httpErr *catalog.HTTPError
 	if errors.As(err, &httpErr) && httpErr != nil {
 		writeJSON(w, r, httpErr.Status, map[string]string{"error": httpErr.Message}, "no-store", nil)
+		return
+	}
+	var coded *codedHTTPError
+	if errors.As(err, &coded) && coded != nil {
+		writeJSON(w, r, coded.status, map[string]string{"code": coded.code, "error": coded.message}, "no-store", nil)
 		return
 	}
 	log.Printf("api error: %v", err)

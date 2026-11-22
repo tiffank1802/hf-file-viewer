@@ -9,15 +9,20 @@ import {
 } from 'react';
 import { FiArrowUp, FiLoader, FiMessageCircle, FiRefreshCw, FiX } from 'react-icons/fi';
 import CitationLink from '../components/CitationLink';
-import { streamChat } from '../services/chat';
+import { CHAT_SURFACE, streamStudyChat } from '../services/studyStream';
 import { emitReaderMetric } from './readerMetrics';
+import { newlyStreamedCitations } from './streamCitations';
 
 const ReaderAssistant = forwardRef(function ReaderAssistant({
   document,
   selection,
+  askRequest,
+  onAskHandled,
+  stale = false,
   pdfIndex,
   getPDFContext,
   onCitation,
+  onStreamCitation,
   onClose,
   onShowNotes,
   open = true,
@@ -38,7 +43,7 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
   const abortRef = useRef(null);
   const idRef = useRef(0);
   const pdfMode = Boolean(document?.pdfMode);
-  const ready = pdfMode ? Boolean(document?.sourceRevision) : document?.status === 'structured-ready';
+  const ready = !stale && (pdfMode ? Boolean(document?.sourceRevision) : document?.status === 'structured-ready');
 
   const anchorForComposer = selection?.anchor || attachedAnchor;
   const composerScope = scopeChoice === 'selection' && !anchorForComposer ? 'document' : scopeChoice || (anchorForComposer ? 'selection' : 'document');
@@ -74,10 +79,32 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
         message.id === assistantID ? recipe(message) : message
       )));
     };
+    // Citations are surfaced as their [Sn] marker appears in the text, not
+    // only on click. The accumulator survives a split or late citation packet,
+    // and the Set keeps one answer from replaying the same evidence forever.
+    let answerText = '';
+    let citationTable = [];
+    let lastStreamedCitation = null;
+    const emittedCitations = new Set();
+    const publishCitations = (value, table) => {
+      for (const citation of newlyStreamedCitations(value, table, emittedCitations)) {
+        lastStreamedCitation = citation;
+        onStreamCitation?.(citation);
+      }
+    };
+    // A preview is transient while the answer streams. Once done arrives, the
+    // same evidence is replayed as final so the highlight stops being temporary.
+    const finalizeCitation = (citation) => {
+      if (!citation) return;
+      const finalCitation = { ...citation };
+      delete finalCitation.source;
+      onStreamCitation?.(finalCitation, { final: true });
+    };
     try {
       const pdfContext = pdfMode && !anchor ? await getPDFContext?.(text, requestedPage) : undefined;
       if (controller.signal.aborted) return;
-      await streamChat({
+      await streamStudyChat({
+        surface: CHAT_SURFACE.READER,
         message: text,
         intent,
         scope: {
@@ -92,23 +119,34 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
         history,
         contextPath: document.sourcePath.split('/').slice(0, -1).join('/'),
         signal: controller.signal,
-        onEvent: ({ event, data }) => {
+        onEvent: ({ kind, scope: nextScope, citations: nextCitations, coverage: nextCoverage, text: deltaText, result, data }) => {
           if (controller.signal.aborted) return;
-          if (event === 'scope') {
-            setScope(data);
-            patch((message) => ({ ...message, scope: data }));
+          if (kind === 'scope') {
+            setScope(nextScope);
+            patch((message) => ({ ...message, scope: nextScope }));
           }
-          if (event === 'citations') {
-            if (data.coverage) setCoverage(data.coverage);
-            patch((message) => ({ ...message, citations: data.citations || [], coverage: data.coverage }));
+          if (kind === 'citations') {
+            citationTable = Array.isArray(nextCitations) ? nextCitations : [];
+            publishCitations(answerText, citationTable);
+            if (nextCoverage) setCoverage(nextCoverage);
+            patch((message) => ({ ...message, citations: nextCitations, coverage: nextCoverage }));
           }
-          if (event === 'thinking') patch((message) => ({ ...message, thinking: true }));
-          if (event === 'delta') {
-            patch((message) => ({ ...message, text: `${message.text}${data.text || ''}`, thinking: false }));
+          if (kind === 'thinking') patch((message) => ({ ...message, thinking: true }));
+          if (kind === 'delta') {
+            answerText += deltaText || '';
+            publishCitations(answerText, citationTable);
+            patch((message) => ({ ...message, text: `${message.text}${deltaText || ''}`, thinking: false }));
           }
-          if (event === 'done') {
-            if (data.scope) setScope(data.scope);
-            if (data.coverage) setCoverage(data.coverage);
+          if (kind === 'done') {
+            // A local fallback sends its evidence only in the done payload;
+            // replay the final text against that late table as well.
+            const finalTable = Array.isArray(result.citations) ? result.citations : citationTable;
+            publishCitations(result.answer || answerText, finalTable);
+            if (lastStreamedCitation && finalTable.some((item) => item?.citationId === lastStreamedCitation.citationId)) {
+              finalizeCitation(lastStreamedCitation);
+            }
+            if (result.scope) setScope(result.scope);
+            if (result.coverage) setCoverage(result.coverage);
             setAnnouncement('La réponse de l’assistant est prête.');
             emitReaderMetric('assistant', {
               action: intent,
@@ -117,15 +155,16 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
             });
             patch((message) => ({
               ...message,
-              text: data.answer || message.text,
-              citations: data.citations || message.citations || [],
-              coverage: data.coverage || message.coverage,
+              text: result.answer || message.text,
+              citations: result.citations || message.citations || [],
+              coverage: result.coverage || message.coverage,
               pending: false,
               thinking: false,
               error: false,
             }));
           }
-          if (event === 'error') {
+          if (kind === 'error') {
+            onStreamCitation?.(null);
             setAnnouncement('La réponse a échoué. Vous pouvez réessayer.');
             emitReaderMetric('assistant', {
               action: intent,
@@ -146,9 +185,11 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
       patch((message) => (message.pending ? { ...message, pending: false } : message));
     } catch (error) {
       if (error.name === 'AbortError') {
+        onStreamCitation?.(null);
         setAnnouncement('Demande annulée.');
         patch((message) => ({ ...message, text: message.text || 'Demande annulée.', pending: false, thinking: false }));
       } else {
+        onStreamCitation?.(null);
         setAnnouncement('La réponse a échoué. Vous pouvez réessayer.');
         emitReaderMetric('assistant', {
           action: intent,
@@ -170,18 +211,21 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
         setBusy(false);
       }
     }
-  }, [busy, document, getPDFContext, messages, pdfMode, ready]);
+  }, [busy, document, getPDFContext, messages, onStreamCitation, pdfMode, ready]);
 
-  useImperativeHandle(ref, () => ({
-    ask,
-    focusSelection(anchor, action) {
-      setAttachedAnchor(anchor);
-      setScopeChoice('selection');
-      setInput(action?.question || '');
-      setPresetIntent(action?.intent || '');
-      inputRef.current?.focus({ preventScroll: true });
-    },
-  }), [ask]);
+  useImperativeHandle(ref, () => ({ ask }), [ask]);
+
+  // A selection action is delivered as an event, not pulled through a timer.
+  // The anchor survives sending because it stays the active session anchor.
+  useEffect(() => {
+    if (!askRequest) return;
+    setAttachedAnchor(askRequest.anchor);
+    setScopeChoice('selection');
+    setInput(askRequest.action?.question || '');
+    setPresetIntent(askRequest.action?.intent || '');
+    inputRef.current?.focus({ preventScroll: true });
+    onAskHandled?.();
+  }, [askRequest, onAskHandled]);
 
   useLayoutEffect(() => {
     if (open && following && logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
@@ -288,7 +332,7 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
             aria-label="Question à l’assistant du document"
             value={input}
             disabled={!ready}
-            placeholder={!ready ? (pdfMode ? 'Vérification du PDF…' : 'Structure requise') : (composerScope === 'selection' ? 'Posez une question sur la sélection…' : composerScope === 'page' ? 'Posez une question sur cette page…' : 'Posez une question sur ce document…')}
+            placeholder={stale ? 'Vérifiez la sélection après changement de version…' : !ready ? (pdfMode ? 'Vérification du PDF…' : 'Structure requise') : (composerScope === 'selection' ? 'Posez une question sur la sélection…' : composerScope === 'page' ? 'Posez une question sur cette page…' : 'Posez une question sur ce document…')}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {

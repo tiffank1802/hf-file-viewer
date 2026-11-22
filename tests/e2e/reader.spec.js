@@ -203,7 +203,7 @@ test('les panneaux du lecteur restent accessibles sur mobile', async ({ page }, 
   await expect(page.getByRole('complementary', { name: 'Plan et annotations du document' })).toHaveCount(0);
 });
 
-async function mockUnifiedPDF(page, { ranges = false, scanned = false, fixture = PDF_FIXTURE } = {}) {
+async function mockUnifiedPDF(page, { ranges = false, scanned = false, fixture = PDF_FIXTURE, chatEvents } = {}) {
   const state = {
     revision: `etag-sha256:${'a'.repeat(64)}`, strategy: 'strong-etag', annotations: [], chats: [],
     doclingCalls: 0, ranges: [], failFile: false, structuredReady: false,
@@ -290,12 +290,14 @@ async function mockUnifiedPDF(page, { ranges = false, scanned = false, fixture =
       if (scanned && !anchor && !passage) return json({ error: 'Aucun extrait exploitable pour ce périmètre : PDF scanné sans texte ni conversion Docling de cette version.' }, 400);
       const citation = { citationId: 'S1', sourcePath: PDF_PATH, sourceRevision: body.scope.sourceRevision, page: anchor?.page || passage?.page || 1, segments: anchor?.segments, origin: 'pdf-text', verified: false };
       const coverage = { kind: 'partial-pdf-reader', indexedPages: 1, totalPages: 1 };
-      const events = [
-        ['scope', { status: 'pdf-ready', knowledgeSource: 'pdf-reader', anchor: { verified: false } }],
-        ['citations', { citations: [citation], coverage }],
-        ['delta', { text: 'La vitesse intervient au carré [S1].' }],
-        ['done', { answer: 'La vitesse intervient au carré [S1].', citations: [citation], coverage }],
-      ];
+      const events = chatEvents
+        ? chatEvents({ body, citation, coverage })
+        : [
+          ['scope', { status: 'pdf-ready', knowledgeSource: 'pdf-reader', anchor: { verified: false } }],
+          ['citations', { citations: [citation], coverage }],
+          ['delta', { text: 'La vitesse intervient au carré [S1].' }],
+          ['done', { answer: 'La vitesse intervient au carré [S1].', citations: [citation], coverage }],
+        ];
       return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `${events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join('')}\n` }).catch(() => {});
     }
     return json({ error: `Route mock absente : ${url.pathname}` }, 404);
@@ -386,9 +388,127 @@ test('PDF unifié : citation de sélection et annulation de la réponse', async 
   await page.getByRole('button', { name: 'Envoyer la question' }).click();
   await page.getByRole('button', { name: 'Annuler la réponse' }).click();
   await expect(page.getByText('Demande annulée.', { exact: true }).first()).toBeVisible();
+  await expect(page.locator('.reader-highlight.citation')).toHaveCount(0);
   await page.getByLabel('Question à l’assistant du document').fill('Explique encore.');
   await page.getByRole('button', { name: 'Envoyer la question' }).click();
   await expect(page.locator('.reader-message.assistant').last()).toContainText('La vitesse intervient au carré');
+});
+
+test('PDF unifié : surlignage pendant le flux, avant done, sans voler le scroll', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Parcours desktop.');
+  await mockUnifiedPDF(page, {
+    // No done event: the highlight must be driven by the [Sn] markers alone.
+    // The page target differs from the segment geometry so the one-page
+    // fixture still paints the preview while the page field and URL reveal
+    // an unwanted page jump.
+    chatEvents: ({ citation, coverage }) => {
+      const preview = { ...citation, page: 2 };
+      const second = { ...preview, citationId: 'S2' };
+      return [
+        ['citations', { citations: [preview, second], coverage }],
+        ['delta', { text: 'La vitesse ' }],
+        ['delta', { text: 'intervient au carré [S1]. ' }],
+        ['delta', { text: 'Voir aussi [S2].' }],
+      ];
+    },
+  });
+  await page.goto(`/read?path=${encodeURIComponent(PDF_PATH)}`);
+  await selectPDFText(page);
+  await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+  const frame = page.locator('.reader-document');
+  const pageInput = page.locator('.reader-page-controls input[type="number"]');
+  await frame.evaluate((node) => { node.scrollTop = Math.min(220, node.scrollHeight - node.clientHeight); });
+  const scrollBefore = await frame.evaluate((node) => node.scrollTop);
+  expect(scrollBefore).toBeGreaterThan(0);
+  await expect(pageInput).toHaveValue('1');
+  expect(new URL(page.url()).searchParams.get('page')).toBe(null);
+  await page.getByRole('button', { name: 'Envoyer la question' }).click();
+  await expect(page.locator('.reader-highlight.citation.transient').first()).toBeVisible();
+  await expect(page.locator('.reader-message.assistant').last()).toContainText('[S2]');
+  expect(await frame.evaluate((node) => node.scrollTop)).toBe(scrollBefore);
+  // Successive evidence replaces the live preview instead of stacking highlights.
+  await expect(page.locator('.reader-highlight.citation.transient')).toHaveCount(1);
+  await expect(pageInput).toHaveValue('1');
+  expect(new URL(page.url()).searchParams.get('page')).toBe(null);
+});
+
+test('PDF unifié : la citation devient permanente quand la réponse est terminée', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Parcours desktop.');
+  await mockUnifiedPDF(page);
+  await page.goto(`/read?path=${encodeURIComponent(PDF_PATH)}`);
+  await selectPDFText(page);
+  await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+  await page.getByRole('button', { name: 'Envoyer la question' }).click();
+  await expect(page.getByText(/La vitesse intervient au carré/).first()).toBeVisible();
+  await expect(page.locator('.reader-highlight.citation')).toHaveCount(1);
+  await expect(page.locator('.reader-highlight.citation.transient')).toHaveCount(0);
+});
+
+test('PDF unifié : une erreur de flux efface l’aperçu de citation', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Parcours desktop.');
+  await mockUnifiedPDF(page, {
+    chatEvents: ({ citation, coverage }) => [
+      ['citations', { citations: [citation], coverage }],
+      ['delta', { text: 'Brouillon [S1].' }],
+      ['error', { error: 'Le service IA a échoué.' }],
+    ],
+  });
+  await page.goto(`/read?path=${encodeURIComponent(PDF_PATH)}`);
+  await selectPDFText(page);
+  await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+  await page.getByRole('button', { name: 'Envoyer la question' }).click();
+  await expect(page.getByText('Le service IA a échoué.', { exact: true })).toBeVisible();
+  await expect(page.locator('.reader-highlight.citation')).toHaveCount(0);
+});
+
+test('PDF unifié : une référence [Sn] inconnue ne devient pas une ancre', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Parcours desktop.');
+  await mockUnifiedPDF(page, {
+    chatEvents: ({ citation, coverage }) => [
+      ['citations', { citations: [citation], coverage }],
+      ['delta', { text: 'Voir [S9], référence non calculée.' }],
+    ],
+  });
+  await page.goto(`/read?path=${encodeURIComponent(PDF_PATH)}`);
+  await selectPDFText(page);
+  await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+  await page.getByRole('button', { name: 'Envoyer la question' }).click();
+  await expect(page.locator('.reader-unverified-citation')).toBeVisible();
+  await expect(page.locator('.reader-highlight.citation')).toHaveCount(0);
+});
+
+test('PDF unifié : sélection conservée après envoi et citation retrouvée après zoom', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'Parcours desktop.');
+  await mockUnifiedPDF(page);
+  await page.goto(`/read?path=${encodeURIComponent(PDF_PATH)}`);
+  await selectPDFText(page);
+  await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+  const toolbar = page.getByRole('toolbar', { name: 'Actions sur la sélection' });
+  await expect(toolbar).toBeVisible();
+  await page.getByRole('button', { name: 'Envoyer la question' }).click();
+  await expect(page.getByText(/La vitesse intervient au carré/).first()).toBeVisible();
+  await expect(toolbar).toBeVisible();
+  await expect(page.locator('.reader-selection-card')).toContainText('Energie cinetique');
+
+  const citation = page.locator('.reader-answer-citations .library-chat-citation').first();
+  const highlight = page.locator('.reader-highlight.citation').first();
+  const frame = page.locator('.reader-document');
+  const assertHighlightInFrame = async () => {
+    const box = await highlight.boundingBox();
+    const bounds = await frame.boundingBox();
+    expect(box).not.toBeNull();
+    expect(bounds).not.toBeNull();
+    expect(box.y).toBeGreaterThanOrEqual(bounds.y - 2);
+    expect(box.y + box.height).toBeLessThanOrEqual(bounds.y + bounds.height + 2);
+  };
+  await citation.click();
+  await expect(highlight).toBeVisible();
+  await assertHighlightInFrame();
+
+  for (let step = 0; step < 4; step += 1) await page.getByRole('button', { name: 'Augmenter le zoom' }).click();
+  await citation.click();
+  await expect(highlight).toBeVisible();
+  await assertHighlightInFrame();
 });
 
 test('PDF unifié sur viewport tactile : sélection et enregistrement sans Docling', async ({ page }, testInfo) => {

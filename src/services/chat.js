@@ -15,10 +15,12 @@ export async function fetchChatStatus(signal) {
   return payload;
 }
 
-export async function streamChat({ message, intent, scope, history, contextPath, conversationId, provider, model, catalog, signal, onEvent }) {
+export async function streamChat({ message, intent, surface, persist, scope, history, contextPath, conversationId, provider, model, catalog, signal, onEvent }) {
   const serializedBody = JSON.stringify({
     message,
     intent,
+    surface,
+    persist,
     scope,
     history,
     contextPath,

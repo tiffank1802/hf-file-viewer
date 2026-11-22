@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -12,6 +13,7 @@ import { GlobalWorkerOptions, PDFDataRangeTransport, TextLayer, getDocument } fr
 import workerSource from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import { isTauriRuntime } from '../utils/runtime';
+import { anchorScrollOffset, anchorViewportPoint, createPageRenderTracker, waitForPageRender } from './anchorNavigation';
 import { PdfGeometryInput, PdfShape } from './PdfGeometryLayer';
 import { normalizedQuadsForViewport, pdfQuadsFromClientRects } from './selectionAnchor';
 import { createTauriPDFSource, PDF_RANGE_CHUNK_SIZE } from './tauriPdfRange';
@@ -39,6 +41,12 @@ const PdfReader = forwardRef(function PdfReader({
   const pageElements = useRef(new Map());
   const openedAt = useRef(0);
   const firstPageReported = useRef(false);
+  const renderTracker = useRef(createPageRenderTracker());
+  const navigation = useRef(null);
+  const zoomRef = useRef(zoom);
+  useLayoutEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
 
   useEffect(() => {
     if (!url) return undefined;
@@ -105,6 +113,9 @@ const PdfReader = forwardRef(function PdfReader({
       durationMs: Math.max(0, Math.round(performance.now() - openedAt.current)),
     });
   }, [onFirstPage]);
+  const beginPageRender = useCallback((renderedPage) => renderTracker.current.begin(renderedPage), []);
+  const markPageRendered = useCallback((renderedPage, seq) => renderTracker.current.complete(renderedPage, seq, zoomRef.current), []);
+  const clearPageRendered = useCallback((renderedPage) => renderTracker.current.clear(renderedPage), []);
   const highlightsByPage = useMemo(() => {
     const grouped = new Map();
     for (const item of highlights) {
@@ -121,27 +132,44 @@ const PdfReader = forwardRef(function PdfReader({
   useImperativeHandle(ref, () => ({
     scrollToPage,
     async scrollToAnchor(pageNumber, segments, geometry) {
-      if (!pdf || (!segments?.length && !geometry)) { scrollToPage(pageNumber); return; }
+      const target = Number(pageNumber) || 1;
+      if (!pdf || (!segments?.length && !geometry)) { scrollToPage(target); return; }
+      navigation.current?.abort();
+      const controller = new AbortController();
+      navigation.current = controller;
       try {
-        const page = await pdf.getPage(pageNumber);
-        const element = pageElements.current.get(pageNumber);
-        const parent = element?.closest('.reader-document');
-        if (!parent) return;
-        const viewport = page.getViewport({ scale: zoom });
-        const points = geometry?.points?.map(([x, y]) => viewport.convertToViewportPoint(x, y));
-        const region = normalizedQuadsForViewport(segments?.find((item) => item.page === pageNumber)?.quads, viewport)[0];
-        const y = points?.length ? Math.min(...points.map((point) => point[1])) : region?.y * viewport.height;
-        const x = points?.length ? Math.min(...points.map((point) => point[0])) : region?.x * viewport.width;
-        if (!Number.isFinite(y) || !Number.isFinite(x)) { scrollToPage(pageNumber); return; }
-        const bounds = element.getBoundingClientRect();
-        const frame = parent.getBoundingClientRect();
-        const visibleX = bounds.left - frame.left + x;
-        parent.scrollTo({
-          top: bounds.top - frame.top + parent.scrollTop + y - Math.min(70, parent.clientHeight / 6),
-          left: visibleX < 0 || visibleX > parent.clientWidth - 24 ? parent.scrollLeft + visibleX - 24 : parent.scrollLeft,
-          behavior: 'auto',
+        const element = pageElements.current.get(target);
+        if (!element) { scrollToPage(target); return; }
+        // The page is virtualized: scrolling it into view is what makes it
+        // render. Wait for that render to finish and project against the zoom
+        // it actually used, so a zoom change mid-navigation cannot leave the
+        // quad centred against a stale viewport.
+        element.scrollIntoView({ behavior: 'auto', block: 'start' });
+        const rendered = await waitForPageRender(renderTracker.current, target, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const page = await pdf.getPage(target);
+        if (controller.signal.aborted) return;
+        const point = anchorViewportPoint({
+          quads: segments?.find((item) => Number(item.page) === target)?.quads,
+          geometry,
+          viewport: page.getViewport({ scale: rendered.zoom }),
         });
-      } catch { scrollToPage(pageNumber); }
+        if (!point) return;
+        const parent = element.closest('.reader-document');
+        if (!parent) return;
+        const offset = anchorScrollOffset({
+          point,
+          pageRect: element.getBoundingClientRect(),
+          frameRect: parent.getBoundingClientRect(),
+          scrollTop: parent.scrollTop,
+          scrollLeft: parent.scrollLeft,
+          viewHeight: parent.clientHeight,
+          viewWidth: parent.clientWidth,
+        });
+        if (offset && !controller.signal.aborted) parent.scrollTo({ ...offset, behavior: 'auto' });
+      } catch (error) {
+        if (error.name !== 'AbortError') scrollToPage(target);
+      }
     },
     async selectionGeometry(pageNumber, clientRects, pageRect) {
       if (!pdf) return null;
@@ -157,9 +185,12 @@ const PdfReader = forwardRef(function PdfReader({
 
   useEffect(() => {
     if (!pdf || targetPage <= 1) return undefined;
-    const timeout = window.setTimeout(() => scrollToPage(targetPage, 'auto'), 80);
-    return () => window.clearTimeout(timeout);
-  }, [pdf, scrollToPage, targetPage]);
+    const controller = new AbortController();
+    const element = pageElements.current.get(targetPage);
+    element?.scrollIntoView({ behavior: 'auto', block: 'start' });
+    void waitForPageRender(renderTracker.current, targetPage, { signal: controller.signal }).catch(() => {});
+    return () => controller.abort();
+  }, [pdf, targetPage]);
 
   if (error) {
     return (
@@ -199,6 +230,9 @@ const PdfReader = forwardRef(function PdfReader({
             textAvailable={indexedPages.has(page) ? Boolean(indexedPages.get(page)?.trim()) : null}
             register={registerPage}
             onRendered={markFirstPage}
+            onPageRenderBegin={beginPageRender}
+            onPageRendered={markPageRendered}
+            onPageUnrendered={clearPageRendered}
             onVisible={onPageChange}
           />
         );
@@ -207,7 +241,7 @@ const PdfReader = forwardRef(function PdfReader({
   );
 });
 
-function PdfPage({ pdf, pageNumber, zoom, highlights, textAvailable, register, onRendered, onVisible, geometryMode, sourceRevision, onGeometry }) {
+function PdfPage({ pdf, pageNumber, zoom, highlights, textAvailable, register, onRendered, onPageRenderBegin, onPageRendered, onPageUnrendered, onVisible, geometryMode, sourceRevision, onGeometry }) {
   const shellRef = useRef(null);
   const canvasRef = useRef(null);
   const textRef = useRef(null);
@@ -249,11 +283,13 @@ function PdfPage({ pdf, pageNumber, zoom, highlights, textAvailable, register, o
   useEffect(() => {
     if (!nearViewport) {
       setRendered(false);
+      onPageUnrendered?.(pageNumber);
       return undefined;
     }
     let active = true;
     let renderTask;
     let textLayer;
+    const seq = onPageRenderBegin?.(pageNumber);
     setRenderError('');
     setRendered(false);
     pdf.getPage(pageNumber).then(async (page) => {
@@ -288,6 +324,7 @@ function PdfPage({ pdf, pageNumber, zoom, highlights, textAvailable, register, o
       if (active) {
         setRendered(true);
         onRendered?.(pageNumber);
+        onPageRendered?.(pageNumber, seq);
       }
     }).catch((reason) => {
       if (active && reason?.name !== 'RenderingCancelledException') {
@@ -298,8 +335,9 @@ function PdfPage({ pdf, pageNumber, zoom, highlights, textAvailable, register, o
       active = false;
       renderTask?.cancel();
       textLayer?.cancel();
+      onPageUnrendered?.(pageNumber);
     };
-  }, [nearViewport, onRendered, pageNumber, pdf, renderAttempt, zoom]);
+  }, [nearViewport, onPageRenderBegin, onRendered, onPageRendered, onPageUnrendered, pageNumber, pdf, renderAttempt, zoom]);
 
   const positionedHighlights = highlights.flatMap((highlight, highlightIndex) => {
     const segment = highlight.segments?.find((item) => Number(item.page) === pageNumber);
@@ -310,6 +348,7 @@ function PdfPage({ pdf, pageNumber, zoom, highlights, textAvailable, register, o
         ...normalizedHighlightRect(region, size, zoom),
         key: `${highlightIndex}-${rectIndex}`,
         kind: highlight.kind || 'selection',
+        transient: Boolean(highlight.transient),
         color: highlight.color || '',
       }))
       .filter((region) => region.w > 0 && region.h > 0);
@@ -330,7 +369,7 @@ function PdfPage({ pdf, pageNumber, zoom, highlights, textAvailable, register, o
         {positionedHighlights.map((region) => (
           <span
             key={region.key}
-            className={`reader-highlight ${region.kind}${region.color ? ` color-${region.color}` : ''}`}
+            className={`reader-highlight ${region.kind}${region.transient ? ' transient' : ''}${region.color ? ` color-${region.color}` : ''}`}
             style={{
               left: `${region.x * 100}%`,
               top: `${region.y * 100}%`,
@@ -340,7 +379,7 @@ function PdfPage({ pdf, pageNumber, zoom, highlights, textAvailable, register, o
           />
         ))}
         {highlights.some((highlight) => highlight.kind === 'citation') && positionedHighlights.length === 0 && (
-          <span className="reader-highlight-page citation" />
+          <span className={`reader-highlight-page citation${highlights.some((highlight) => highlight.transient) ? ' transient' : ''}`} />
         )}
       </div>
       {pageViewport && highlights.some((item) => item.geometry) && (

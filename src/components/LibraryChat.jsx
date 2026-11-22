@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { FiArrowDown, FiBookOpen, FiMessageCircle, FiSend, FiX } from 'react-icons/fi';
-import { catalogHint, fetchChatStatus, listConversations, loadConversation, streamChat } from '../services/chat';
+import { catalogHint, fetchChatStatus, listConversations, loadConversation } from '../services/chat';
+import { CHAT_SURFACE, streamStudyChat } from '../services/studyStream';
 import { useAuth } from '../hooks/useAuth';
 import { getFileKind, normalizeBucketItem, parentPath } from '../utils/files';
 import CitationLink from './CitationLink';
@@ -286,7 +287,8 @@ export default function LibraryChat({
       setMessages((current) => current.map((item) => (item.id === assistantId ? recipe(item) : item)));
     };
     try {
-      await streamChat({
+      await streamStudyChat({
+        surface: CHAT_SURFACE.LIBRARY,
         message: question,
         intent,
         scope: activeDocument ? {
@@ -301,53 +303,53 @@ export default function LibraryChat({
         model: selectedModel || activeOption?.model || '',
         catalog: catalogHint(catalog, status),
         signal: controller.signal,
-        onEvent: ({ event, data }) => {
-          if (event === 'scope') {
-            setScopeStatus(data);
-            patch((item) => ({ ...item, scope: data }));
+        onEvent: ({ kind, scope: nextScope, citations: nextCitations, coverage: nextCoverage, text: deltaText, result, data }) => {
+          if (kind === 'scope') {
+            setScopeStatus(nextScope);
+            patch((item) => ({ ...item, scope: nextScope }));
           }
-          if (event === 'sources') patch((item) => ({ ...item, documents: data.documents || [] }));
-          if (event === 'citations') patch((item) => ({
+          if (kind === 'sources') patch((item) => ({ ...item, documents: data.documents || [] }));
+          if (kind === 'citations') patch((item) => ({
             ...item,
-            citations: data.citations || [],
-            coverage: data.coverage || null,
+            citations: nextCitations,
+            coverage: nextCoverage,
           }));
-          if (event === 'thinking') patch((item) => ({ ...item, thinking: true }));
-          if (event === 'delta') patch((item) => ({ ...item, text: `${item.text}${data.text || ''}` }));
-          if (event === 'done') {
-            if (data.scope) setScopeStatus(data.scope);
-            if (data.conversationId) {
-              rememberSession(userId, data.conversationId);
-              setConversationId(data.conversationId);
+          if (kind === 'thinking') patch((item) => ({ ...item, thinking: true }));
+          if (kind === 'delta') patch((item) => ({ ...item, text: `${item.text}${deltaText || ''}` }));
+          if (kind === 'done') {
+            if (result.scope) setScopeStatus(result.scope);
+            if (result.conversationId) {
+              rememberSession(userId, result.conversationId);
+              setConversationId(result.conversationId);
               setConversations((current) => {
-                const rest = current.filter((item) => item.id !== data.conversationId);
+                const rest = current.filter((item) => item.id !== result.conversationId);
                 return [{
-                  id: data.conversationId,
-                  title: data.title || question.slice(0, 80),
+                  id: result.conversationId,
+                  title: result.title || question.slice(0, 80),
                   preview: question.slice(0, 80),
                   updatedAt: new Date().toISOString(),
                 }, ...rest];
               });
             }
-            setHistoryNote(data.saveError || '');
+            setHistoryNote(result.saveError || '');
             patch((item) => ({
               ...item,
-              text: data.answer || item.text,
-              documents: data.documents || item.documents,
-              engine: data.engine,
-              model: data.model || '',
-              attempted: data.attempted || '',
-              notice: data.notice || '',
-              degraded: Boolean(data.degraded),
-              scope: data.scope || item.scope,
-              citations: data.citations || item.citations || [],
-              coverage: data.coverage || item.coverage || null,
-              knowledgeSource: data.knowledgeSource || item.knowledgeSource || '',
+              text: result.answer || item.text,
+              documents: result.documents || item.documents,
+              engine: result.engine,
+              model: result.model || '',
+              attempted: result.attempted || '',
+              notice: result.notice || '',
+              degraded: Boolean(result.degraded),
+              scope: result.scope || item.scope,
+              citations: result.citations || item.citations || [],
+              coverage: result.coverage || item.coverage || null,
+              knowledgeSource: result.knowledgeSource || item.knowledgeSource || '',
               thinking: false,
               pending: false,
             }));
           }
-          if (event === 'error') {
+          if (kind === 'error') {
             patch((item) => ({ ...item, text: data.error || item.text, pending: false, error: true }));
           }
         },

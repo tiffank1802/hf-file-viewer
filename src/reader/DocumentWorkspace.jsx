@@ -1,44 +1,33 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
 import {
-  FiBookOpen,
-  FiChevronLeft,
-  FiColumns,
-  FiEdit3,
   FiFileText,
-  FiList,
-  FiMinus,
-  FiPlus,
   FiRefreshCw,
-  FiSidebar,
   FiWifiOff,
   FiX,
 } from 'react-icons/fi';
-import { fetchPDFRevision, fetchReaderDocument, hashPDFBytes, pdfReaderUrl } from '../services/reader';
+import { hashPDFBytes, pdfReaderUrl } from '../services/reader';
 import { normalizeBucketItem } from '../utils/files';
 import { exportPDFAnnotations, geometryLabel } from './pdfGeometry';
 import AnnotationComposer from './AnnotationComposer';
-import AnnotationPanel from './AnnotationPanel';
 import PdfReader from './PdfReader';
 import ReaderAssistant from './ReaderAssistant';
-import { emitReaderMetric, metricBucket, readerViewport } from './readerMetrics';
+import ReaderHeader from './ReaderHeader';
+import ReaderSidebar from './ReaderSidebar';
+import { emitReaderMetric, readerViewport } from './readerMetrics';
 import StructuredReader from './structured/StructuredReader';
-import { useReaderAnnotations } from './useReaderAnnotations';
 import { usePdfTextIndex } from './usePdfTextIndex';
 import { pdfPageContext, pdfPageText, searchPDFIndex } from './pdfTextIndex';
-import {
-  buildPdfSelectionAnchor,
-  buildStructuredSelectionAnchor,
-  MAX_SELECTION_CHARS,
-  MAX_SELECTION_PAGES,
-  MAX_SELECTION_ZONES,
-} from './selectionAnchor';
+import { useReaderAnnotations } from './useReaderAnnotations';
+import { useReaderSession } from './useReaderSession';
+import { useReaderSource } from './useReaderSource';
+import { useSelectionCapture } from './useSelectionCapture';
 
 const ACTIONS = [
   { label: 'Expliquer', intent: 'explain-selection', question: 'Explique clairement ce passage, son rôle dans la section et les prérequis nécessaires.' },
@@ -54,42 +43,40 @@ export default function DocumentWorkspace({
   onClose,
 }) {
   const documentFile = normalizeBucketItem(file || {});
-  const [metadata, setMetadata] = useState(null);
-  const [metadataError, setMetadataError] = useState('');
-  const [metadataAttempt, setMetadataAttempt] = useState(0);
+  const initial = Math.max(1, Number(initialPage) || 1);
   const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false);
   const [mobile, setMobile] = useState(isMobileReader);
-  const [page, setPage] = useState(Math.max(1, Number(initialPage) || 1));
-  const [pdfTargetPage, setPdfTargetPage] = useState(Math.max(1, Number(initialPage) || 1));
-  const [pageCount, setPageCount] = useState(0);
   const [zoom, setZoom] = useState(() => (isMobileReader() ? 0.68 : 1.15));
   const [viewMode, setViewMode] = useState(documentFile.kind === 'pdf' ? 'pdf' : 'structured');
   const [sidebarOpen, setSidebarOpen] = useState(() => typeof window === 'undefined' || window.innerWidth > 1100);
   const [sidebarTab, setSidebarTab] = useState('outline');
   const [assistantOpen, setAssistantOpen] = useState(() => !isMobileReader());
-  const [selection, setSelection] = useState(null);
   const [noteSelection, setNoteSelection] = useState(null);
   const [geometryMode, setGeometryMode] = useState('');
-  const [highlights, setHighlights] = useState([]);
-  const [selectionError, setSelectionError] = useState('');
-  const [pdfIdentity, setPdfIdentity] = useState({ strategy: '', revision: '', error: '' });
-  const [pdfIdentityAttempt, setPdfIdentityAttempt] = useState(0);
   const [pdfDocument, setPdfDocument] = useState(null);
+  const [pdfTargetPage, setPdfTargetPage] = useState(initial);
+  const [pageCount, setPageCount] = useState(0);
   const [pdfHash, setPdfHash] = useState('');
   const [pdfHashError, setPdfHashError] = useState('');
-  const [pendingAsk, setPendingAsk] = useState(null);
-  const captureSequence = useRef(0);
+  const [selectionError, setSelectionError] = useState('');
+  const [selectionUi, setSelectionUi] = useState(null);
   const pdfRef = useRef(null);
   const structuredRef = useRef(null);
-  const assistantRef = useRef(null);
   const selectionToolbarRef = useRef(null);
-  const metadataStartedAt = useRef(0);
-  const metadataErrorRef = useRef('');
-  const structuredReady = metadata?.status === 'structured-ready';
-  // A Docling response (including a stale capability flag) must never hide
-  // the original PDF, whose availability is independent of that pipeline.
+
+  const selectStructured = useCallback(() => setViewMode('structured'), [setViewMode]);
+  const source = useReaderSource({
+    sourcePath: documentFile.path,
+    kind: documentFile.kind,
+    setPageCount,
+    selectStructured,
+  });
+  const { metadata, metadataError, pdfIdentity, retryMetadataIfFailed } = source;
+  const [session, sessionActions] = useReaderSession({ sourcePath: documentFile.path, mode: viewMode });
+
   const pdfAvailable = documentFile.kind === 'pdf' || Boolean(metadata?.capabilities?.pdf);
   const pdfMode = viewMode === 'pdf' && documentFile.kind === 'pdf';
+  const structuredReady = metadata?.status === 'structured-ready';
   const pdfUrl = pdfReaderUrl(documentFile.path, pdfIdentity.revision);
   const currentPdf = pdfDocument?.url === pdfUrl ? pdfDocument.pdf : null;
   const pdfRevision = currentPdf
@@ -97,6 +84,7 @@ export default function DocumentWorkspace({
     : '';
   const ready = pdfMode ? Boolean(pdfRevision) : structuredReady;
   const pdfIndex = usePdfTextIndex(pdfMode ? currentPdf : null, pdfRevision);
+
   const annotations = useReaderAnnotations({
     sourcePath: documentFile.path,
     artifactId: metadata?.artifactId || '',
@@ -121,32 +109,56 @@ export default function DocumentWorkspace({
       kind: 'annotation',
       color: item.color || 'yellow',
     })), [activeAnnotations]);
+  const activeAnchor = session.activeAnchor;
+  const activeCitation = session.activeCitation;
+  const sessionHighlights = useMemo(() => {
+    const items = [];
+    if (activeAnchor) {
+      items.push(activeAnchor.schemaVersion === 'pdf-anchor/v1'
+        ? { page: activeAnchor.page, segments: activeAnchor.segments, kind: 'selection' }
+        : { page: activeAnchor.page || 0, rects: activeAnchor.rects || [], blockId: activeAnchor.blockId, kind: 'selection' });
+    }
+    if (activeCitation) items.push({
+      ...activeCitation,
+      kind: 'citation',
+      transient: activeCitation.source === 'stream',
+    });
+    return items;
+  }, [activeAnchor, activeCitation]);
   const visibleHighlights = useMemo(
-    () => [...annotationHighlights, ...highlights],
-    [annotationHighlights, highlights],
+    () => [...annotationHighlights, ...sessionHighlights],
+    [annotationHighlights, sessionHighlights],
   );
-  const structuredHighlightBlock = useMemo(() => [...highlights]
-    .reverse()
-    .find((item) => (item.kind === 'selection' || item.kind === 'citation') && item.blockId)?.blockId || '', [highlights]);
+  const structuredHighlightBlock = activeCitation?.blockId || activeAnchor?.blockId || '';
 
-  // A pending geometric capture must never complete against another PDF,
-  // revision, viewport or mode. Old selections/composers are discarded when
-  // the document identity changes; PDF-space highlights survive zoom changes.
+  const onSelect = useCallback((captured) => {
+    if (!captured) {
+      sessionActions.clearAnchor();
+      setSelectionUi(null);
+      return;
+    }
+    sessionActions.select(captured.anchor);
+    setSelectionUi({ position: captured.position, focusToolbar: captured.focusToolbar });
+  }, [sessionActions, setSelectionUi]);
+  const selectionCapture = useSelectionCapture({
+    mode: viewMode,
+    pdfRevision,
+    pdfRef,
+    pdfIndexPages: pdfIndex.pages,
+    onSelect,
+    onPage: sessionActions.setPage,
+  });
+  const invalidateCapture = selectionCapture.invalidate;
+
+  // A resolved revision (or artifact) is an event on the session: with an
+  // active target it produces an explicit "to verify" state, not a silent drop.
   useEffect(() => {
-    captureSequence.current += 1;
-    setSelection(null);
-    setNoteSelection(null);
-    setPendingAsk(null);
-    setGeometryMode('');
-    setHighlights([]);
-    return () => { captureSequence.current += 1; };
-  }, [documentFile.path, pdfRevision, viewMode]);
+    sessionActions.setRevision(pdfMode ? pdfRevision : '', pdfMode ? '' : (metadata?.artifactId || ''));
+  }, [pdfMode, pdfRevision, metadata?.artifactId, sessionActions]);
+
   useEffect(() => {
-    if (!assistantOpen) setPendingAsk(null);
-  }, [assistantOpen]);
-  useEffect(() => {
-    captureSequence.current += 1;
-  }, [zoom]);
+    invalidateCapture();
+  }, [documentFile.path, pdfRevision, viewMode, zoom, invalidateCapture]);
 
   useEffect(() => {
     document.body.classList.add('reader-open');
@@ -166,7 +178,7 @@ export default function DocumentWorkspace({
     };
     const onOnline = () => {
       setOnline(true);
-      if (metadataErrorRef.current) setMetadataAttempt((value) => value + 1);
+      retryMetadataIfFailed();
       emitReaderMetric('network', { outcome: 'online' });
     };
     const onOffline = () => {
@@ -181,24 +193,7 @@ export default function DocumentWorkspace({
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, []);
-
-  useEffect(() => {
-    if (!documentFile.path || documentFile.kind !== 'pdf') return undefined;
-    const controller = new AbortController();
-    setPdfIdentity({ strategy: '', revision: '', error: '' });
-    setPdfHash('');
-    setPdfHashError('');
-    fetchPDFRevision(documentFile.path, controller.signal)
-      .then((identity) => {
-        if (identity.strategy !== 'strong-etag' && identity.strategy !== 'sha256') throw new Error('Version du PDF indisponible.');
-        setPdfIdentity({ ...identity, error: '' });
-      })
-      .catch((error) => {
-        if (error.name !== 'AbortError') setPdfIdentity({ strategy: '', revision: '', error: error.message || 'Version du PDF indisponible.' });
-      });
-    return () => controller.abort();
-  }, [documentFile.kind, documentFile.path, pdfIdentityAttempt]);
+  }, [retryMetadataIfFailed]);
 
   useEffect(() => {
     if (!currentPdf || pdfIdentity.strategy !== 'sha256') return undefined;
@@ -217,79 +212,43 @@ export default function DocumentWorkspace({
   }, [currentPdf, pdfIdentity]);
 
   useEffect(() => {
-    if (!documentFile.path) return undefined;
-    const controller = new AbortController();
-    metadataStartedAt.current = performance.now();
-    setMetadata(null);
-    setMetadataError('');
-    metadataErrorRef.current = '';
-    fetchReaderDocument(documentFile.path, '', controller.signal)
-      .then((value) => {
-        setMetadata(value);
-        if (documentFile.kind !== 'pdf' && !value.capabilities?.pdf) setViewMode('structured');
-        if (documentFile.kind !== 'pdf' && Number(value.pageCount) > 0) setPageCount(Number(value.pageCount));
-        emitReaderMetric('metadata', {
-          kind: value.kind || documentFile.kind,
-          status: value.status || 'unknown',
-          outcome: 'success',
-          pageCount: metricBucket(value.pageCount),
-          blockCount: metricBucket(value.blockCount),
-          durationMs: performance.now() - metadataStartedAt.current,
-        });
-      })
-      .catch((error) => {
-        if (error.name !== 'AbortError') {
-          metadataErrorRef.current = error.message;
-          setMetadataError(error.message);
-          emitReaderMetric('metadata', {
-            kind: documentFile.kind,
-            outcome: 'error',
-            durationMs: performance.now() - metadataStartedAt.current,
-          });
-        }
-      });
-    return () => controller.abort();
-  }, [documentFile.kind, documentFile.path, metadataAttempt]);
-
-  useEffect(() => {
     const params = new URLSearchParams();
     params.set('path', documentFile.path);
-    if (page > 1) params.set('page', String(page));
+    if (session.activePage > 1) params.set('page', String(session.activePage));
     window.history.replaceState({ reader: true }, '', `/read?${params}`);
-  }, [documentFile.path, page]);
+  }, [documentFile.path, session.activePage]);
 
   useEffect(() => {
     const onKeyDown = (event) => {
       if (event.key !== 'Escape') return;
       if (noteSelection) setNoteSelection(null);
       else if (geometryMode) setGeometryMode('');
-      else if (selection) {
-        captureSequence.current += 1;
-        setSelection(null);
-        setHighlights((current) => current.filter((item) => item.kind !== 'selection'));
+      else if (activeAnchor) {
+        invalidateCapture();
+        sessionActions.clearAnchor();
+        setSelectionUi(null);
         window.getSelection()?.removeAllRanges();
-      }
-      else if (mobile && assistantOpen) setAssistantOpen(false);
+      } else if (mobile && assistantOpen) setAssistantOpen(false);
       else if (mobile && sidebarOpen) setSidebarOpen(false);
       else onClose?.();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [assistantOpen, geometryMode, mobile, noteSelection, onClose, selection, sidebarOpen]);
+  }, [assistantOpen, geometryMode, mobile, noteSelection, onClose, activeAnchor, sidebarOpen, sessionActions, invalidateCapture]);
 
   useEffect(() => {
-    if (selection?.focusToolbar) selectionToolbarRef.current?.querySelector('button:not([disabled])')?.focus();
-  }, [selection]);
+    if (selectionUi?.focusToolbar) selectionToolbarRef.current?.querySelector('button:not([disabled])')?.focus();
+  }, [selectionUi]);
 
   const changePage = useCallback((nextPage) => {
     const target = Math.min(Math.max(1, Number(nextPage) || 1), pageCount || Number.MAX_SAFE_INTEGER);
-    setPage(target);
+    sessionActions.setPage(target);
     if (viewMode === 'structured') void structuredRef.current?.scrollToPage(target);
     else {
       setPdfTargetPage(target);
       pdfRef.current?.scrollToPage(target);
     }
-  }, [pageCount, viewMode, setPage, setPdfTargetPage]);
+  }, [pageCount, viewMode, sessionActions, setPdfTargetPage]);
 
   const onPdfDocument = useCallback((pdf, url) => {
     setPdfDocument({ pdf, url });
@@ -297,173 +256,55 @@ export default function DocumentWorkspace({
   }, [setPdfDocument, setPageCount]);
 
   const onPdfFirstPage = useCallback(({ durationMs }) => {
-    emitReaderMetric('first-page', {
-      kind: 'pdf',
-      outcome: 'success',
-      durationMs,
-    });
+    emitReaderMetric('first-page', { kind: 'pdf', outcome: 'success', durationMs });
   }, []);
 
   const onPdfError = useCallback(() => {
-    // A failed or obsolete load must not leave the previous PDF marked ready.
     setPdfDocument(null);
     emitReaderMetric('pdf-error', { outcome: 'error' });
   }, [setPdfDocument]);
 
-  const retryPDF = useCallback(() => {
-    setPdfIdentityAttempt((value) => value + 1);
-  }, [setPdfIdentityAttempt]);
+  const onVisiblePage = useCallback((visiblePage) => sessionActions.setPage(visiblePage), [sessionActions]);
+  const onStructuredVisible = useCallback((block) => {
+    if (block.page > 0) sessionActions.setPage(block.page);
+  }, [sessionActions]);
 
-  const onVisiblePage = useCallback((visiblePage) => {
-    setPage((current) => (current === visiblePage ? current : visiblePage));
-  }, [setPage]);
-
-  const captureSelection = useCallback(async (focusToolbar = false) => {
-    const sequence = ++captureSequence.current;
-    const browserSelection = window.getSelection();
-    if (!browserSelection || browserSelection.isCollapsed || browserSelection.rangeCount === 0) return;
-    // Never leave actions for an older passage visible after a failed capture.
-    setSelection(null);
-    setHighlights((current) => current.filter((item) => item.kind !== 'selection'));
-    const range = browserSelection.getRangeAt(0);
-    const quote = browserSelection.toString().replace(/\s+/g, ' ').trim();
-    if (quote.length < 2) return;
-    if (Array.from(quote).length > MAX_SELECTION_CHARS) {
-      setSelectionError('La sélection dépasse 2 000 caractères. Choisissez un passage plus court.');
-      return;
-    }
+  const clearSelection = useCallback(() => {
+    invalidateCapture();
     setSelectionError('');
-    const rangeRect = range.getBoundingClientRect();
-    const position = { center: rangeRect.left + rangeRect.width / 2, top: rangeRect.top, bottom: rangeRect.bottom };
+    sessionActions.clearAnchor();
+    setSelectionUi(null);
+    window.getSelection()?.removeAllRanges();
+  }, [invalidateCapture, sessionActions, setSelectionError, setSelectionUi]);
 
-    if (viewMode === 'structured') {
-      const startElement = selectionElement(range.startContainer)?.closest?.('[data-reader-block]');
-      const endElement = selectionElement(range.endContainer)?.closest?.('[data-reader-block]');
-      if (!startElement || !endElement || startElement.dataset.blockId !== endElement.dataset.blockId) return;
-      const anchor = buildStructuredSelectionAnchor({
-        quote,
-        blockId: startElement.dataset.blockId,
-        blockText: startElement.innerText || startElement.textContent || '',
-        page: Number(startElement.dataset.page) || 0,
-      });
-      if (!anchor) return;
-      if (anchor.page > 0) setPage(anchor.page);
-      setSelection({ anchor, position, focusToolbar });
-      emitReaderMetric('selection', {
-        mode: 'structured', outcome: 'anchored',
-        selectionLength: metricBucket(Array.from(quote).length, [10, 50, 200, 500, 2000]),
-      });
-      setHighlights((current) => [
-        ...current.filter((item) => item.kind !== 'selection'),
-        { page: anchor.page, rects: [], blockId: anchor.blockId, kind: 'selection' },
-      ]);
-        return;
-    }
-
-    if (!pdfRevision) {
-      setSelectionError('Vérification de la version du PDF en cours ou indisponible. Réessayez après son chargement.');
-      return;
-    }
-    const startElement = selectionElement(range.startContainer)?.closest?.('.reader-pdf-text');
-    const endElement = selectionElement(range.endContainer)?.closest?.('.reader-pdf-text');
-    const firstPage = Number(startElement?.closest?.('[data-reader-page]')?.dataset.readerPage);
-    const lastPage = Number(endElement?.closest?.('[data-reader-page]')?.dataset.readerPage);
-    if (!startElement || !endElement || !firstPage || !lastPage || lastPage < firstPage) return;
-    if (lastPage - firstPage + 1 > MAX_SELECTION_PAGES) {
-      setSelectionError('Sélectionnez au maximum 8 pages à la fois.');
-      return;
-    }
-    const segments = [];
-    const quotes = [];
-    const pageTexts = [];
-    for (let pageNumber = firstPage; pageNumber <= lastPage; pageNumber += 1) {
-      const pageElement = document.querySelector(`[data-reader-page="${pageNumber}"]`);
-      const textLayer = pageElement?.querySelector('.reader-pdf-text');
-      if (!pageElement || !textLayer) {
-        setSelectionError('Toutes les pages sélectionnées doivent être chargées à l’écran.');
-        return;
-      }
-      const pageRange = document.createRange();
-      pageRange.selectNodeContents(textLayer);
-      if (pageNumber === firstPage) pageRange.setStart(range.startContainer, range.startOffset);
-      if (pageNumber === lastPage) pageRange.setEnd(range.endContainer, range.endOffset);
-      const pageQuote = pageRange.toString().replace(/\s+/g, ' ').trim();
-      if (!pageQuote) continue;
-      const rects = [...pageRange.getClientRects()];
-      const segment = await pdfRef.current?.selectionGeometry(pageNumber, rects, pageElement.getBoundingClientRect());
-      if (sequence !== captureSequence.current) return;
-      if (!segment?.quads?.length) {
-        setSelectionError('Impossible de positionner cette sélection sur la page PDF.');
-        return;
-      }
-      segments.push(segment);
-      quotes.push(pageQuote);
-      pageTexts.push(pdfIndex.pages.get(pageNumber) || textLayer.innerText || textLayer.textContent || '');
-    }
-    if (segments.reduce((count, item) => count + item.quads.length, 0) > MAX_SELECTION_ZONES) {
-      setSelectionError('La sélection contient plus de 32 zones. Choisissez un passage plus court.');
-      return;
-    }
-    const anchor = buildPdfSelectionAnchor({
-      quote: quotes.join(' '), segments, sourceRevision: pdfRevision, pageText: pageTexts.join(' '),
-    });
-    if (!anchor) {
-      setSelectionError('Cette sélection ne peut pas être ancrée. Choisissez un passage plus court.');
-      return;
-    }
-    setSelection({ anchor, position, focusToolbar });
-    emitReaderMetric('selection', {
-      mode: 'pdf', outcome: 'geometric',
-      selectionLength: metricBucket(Array.from(anchor.quote).length, [10, 50, 200, 500, 2000]),
-    });
-    setHighlights((current) => [
-      ...current.filter((item) => item.kind !== 'selection'),
-      { page: anchor.page, segments: anchor.segments, kind: 'selection' },
-    ]);
-  }, [pdfIndex.pages, pdfRevision, viewMode, setSelectionError, setPage, setSelection, setHighlights]);
-
-  const askSelection = (action) => {
-    if (!selection?.anchor) return;
-    setPendingAsk({ ...action, anchor: selection.anchor });
-    setSelection(null);
+  // The anchor stays active when the question is sent; only the UI focus moves.
+  const askSelection = useCallback((action) => {
+    if (!activeAnchor || session.staleRevision) return;
+    sessionActions.ask(action);
     window.getSelection()?.removeAllRanges();
     if (mobile) setSidebarOpen(false);
     setAssistantOpen(true);
-  };
-
-  useEffect(() => {
-    if (!assistantOpen || !pendingAsk) return undefined;
-    const timer = window.setTimeout(() => {
-      assistantRef.current?.focusSelection(pendingAsk.anchor, pendingAsk);
-      setPendingAsk(null);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [assistantOpen, pendingAsk, setPendingAsk]);
+  }, [activeAnchor, session.staleRevision, sessionActions, mobile, setSidebarOpen, setAssistantOpen]);
 
   const keepHighlight = useCallback(async () => {
-    if (!selection?.anchor || !ready) return;
-    const saved = await annotations.create({ anchor: selection.anchor, kind: 'highlight', color: 'yellow' });
+    if (!activeAnchor || !ready) return;
+    const saved = await annotations.create({ anchor: activeAnchor, kind: 'highlight', color: 'yellow' });
     if (!saved) return;
     emitReaderMetric('annotation', { action: 'highlight', outcome: 'saved' });
-    setHighlights((current) => current.filter((item) => item.kind !== 'selection'));
+    sessionActions.clearAnchor();
+    setSelectionUi(null);
     window.getSelection()?.removeAllRanges();
-    setSelection(null);
     if (mobile) setAssistantOpen(false);
     setSidebarOpen(true);
     setSidebarTab('annotations');
-  }, [annotations, mobile, ready, selection, setHighlights, setSelection, setAssistantOpen, setSidebarOpen, setSidebarTab]);
+  }, [annotations, mobile, ready, activeAnchor, sessionActions, setSelectionUi, setAssistantOpen, setSidebarOpen, setSidebarTab]);
 
   const startNote = useCallback(() => {
-    if (!selection?.anchor || !ready) return;
-    if (!authenticated) {
-      onRequireAuth?.();
-      return;
-    }
-    setNoteSelection(selection);
-  }, [authenticated, onRequireAuth, ready, selection, setNoteSelection]);
-
+    if (!activeAnchor || !ready) return;
+    if (!authenticated) { onRequireAuth?.(); return; }
+    setNoteSelection({ anchor: activeAnchor });
+  }, [authenticated, onRequireAuth, ready, activeAnchor, setNoteSelection]);
   const closeNote = useCallback(() => setNoteSelection(null), [setNoteSelection]);
-
   const saveNote = useCallback(async ({ body, color }) => {
     if (!noteSelection?.anchor) return;
     const saved = await annotations.create({
@@ -474,16 +315,16 @@ export default function DocumentWorkspace({
     });
     if (!saved) return;
     emitReaderMetric('annotation', { action: 'note', outcome: 'saved' });
-    setHighlights((current) => current.filter((item) => item.kind !== 'selection'));
-    window.getSelection()?.removeAllRanges();
-    setSelection(null);
+    sessionActions.clearAnchor();
+    setSelectionUi(null);
     setNoteSelection(null);
+    window.getSelection()?.removeAllRanges();
     if (mobile) setAssistantOpen(false);
     setSidebarOpen(true);
     setSidebarTab('annotations');
-  }, [annotations, mobile, noteSelection, setHighlights, setSelection, setNoteSelection, setAssistantOpen, setSidebarOpen, setSidebarTab]);
+  }, [annotations, mobile, noteSelection, sessionActions, setSelectionUi, setNoteSelection, setAssistantOpen, setSidebarOpen, setSidebarTab]);
 
-  const openAnnotation = (annotation) => {
+  const openAnnotation = useCallback((annotation) => {
     if (annotation?.status !== 'active' || (pdfMode && (
       annotation?.legacy || annotation?.sourceRevision !== pdfRevision || (annotation?.anchor?.schemaVersion !== 'pdf-anchor/v1' && !geometryLabel(annotation?.anchor))
     ))) {
@@ -492,35 +333,22 @@ export default function DocumentWorkspace({
     }
     const targetPage = Number(annotation?.page || annotation?.anchor?.page) || 0;
     const blockId = annotation?.blockId || annotation?.anchor?.blockId || '';
-    if (targetPage > 0) setPage(targetPage);
+    if (targetPage > 0) sessionActions.setPage(targetPage);
     if (viewMode === 'structured') void structuredRef.current?.scrollToBlock(blockId);
     else {
-      void pdfRef.current?.scrollToAnchor(targetPage || 1, annotation.anchor?.segments, annotation.anchor?.geometry);
+      if (targetPage) void pdfRef.current?.scrollToAnchor(targetPage, annotation.anchor?.segments, annotation.anchor?.geometry);
       if (mobile) setSidebarOpen(false);
     }
-    setHighlights((current) => [
-      ...current.filter((item) => item.kind !== 'citation'),
-      {
-        page: targetPage,
-        blockId,
-        rects: annotation?.anchor?.rects || [],
-        segments: annotation?.anchor?.segments || [],
-        kind: 'citation',
-      },
-    ]);
-  };
+    sessionActions.cite({
+      page: targetPage,
+      blockId,
+      rects: annotation?.anchor?.rects || [],
+      segments: annotation?.anchor?.segments || [],
+      geometry: annotation?.anchor?.geometry,
+    });
+  }, [pdfMode, pdfRevision, viewMode, mobile, sessionActions, setSelectionError, setSidebarOpen]);
 
-  const onStructuredVisible = useCallback((block) => {
-    if (block.page > 0) setPage((current) => (current === block.page ? current : block.page));
-  }, [setPage]);
-
-  const openOutlineItem = useCallback((item) => {
-    if (Number(item?.page) > 0) setPage(Number(item.page));
-    if (viewMode === 'structured') void structuredRef.current?.scrollToBlock(item?.blockId, item?.ordinal);
-    else changePage(item?.page || 1);
-  }, [changePage, viewMode, setPage]);
-
-  const openCitation = (citation) => {
+  const openCitation = useCallback((citation) => {
     if (pdfMode && citation?.sourceRevision && citation.sourceRevision !== pdfRevision) {
       setSelectionError('Cette citation appartient à une autre version du PDF.');
       return;
@@ -528,57 +356,58 @@ export default function DocumentWorkspace({
     emitReaderMetric('citation-open', { mode: viewMode, outcome: 'opened' });
     const targetPage = Number(citation?.page) || 0;
     const blockId = citation?.blockIds?.[0] || '';
-    if (targetPage > 0) setPage(targetPage);
+    if (!targetPage && !blockId) return;
+    if (targetPage > 0) sessionActions.setPage(targetPage);
     if (viewMode === 'structured') void structuredRef.current?.scrollToBlock(blockId);
     else {
       if (!targetPage) return;
       void pdfRef.current?.scrollToAnchor(targetPage, citation?.segments);
       if (mobile) setAssistantOpen(false);
     }
-    const selected = highlights.find((item) => (
-      item.page === targetPage
-      && (!citation?.blockIds?.length || citation.blockIds.includes(item.blockId))
-    ));
-    const marker = citation?.segments?.length ? { page: targetPage, segments: citation.segments } : (!pdfMode && selected) || {
-      page: targetPage,
-      blockId,
-      bbox: citation?.bbox || null,
-    };
-    setHighlights((current) => [
-      ...current.filter((item) => item.kind !== 'citation'),
-      { ...marker, kind: 'citation' },
-    ]);
-  };
+    sessionActions.cite(citation?.segments?.length
+      ? { page: targetPage, segments: citation.segments, sourceRevision: citation?.sourceRevision }
+      : { page: targetPage, blockId, bbox: citation?.bbox || null, sourceRevision: citation?.sourceRevision });
+  }, [pdfMode, pdfRevision, viewMode, mobile, sessionActions, setSelectionError, setAssistantOpen]);
+
+  // A citation surfaced during generation is a live preview: it updates the
+  // session highlight but never scrolls or changes the explicit page target.
+  // A null value is the cleanup signal sent on cancellation or stream error;
+  // { final: true } marks the last evidence permanent after a normal done.
+  const previewCitation = useCallback((citation, options) => {
+    if (session.staleRevision) return;
+    if (!citation) {
+      sessionActions.clearCitation();
+      return;
+    }
+    if (pdfMode && citation.sourceRevision && citation.sourceRevision !== pdfRevision) return;
+    sessionActions.cite(options?.final ? citation : { ...citation, source: 'stream' });
+  }, [pdfMode, pdfRevision, session.staleRevision, sessionActions]);
 
   const selectViewMode = useCallback((mode) => {
-    if (mode === 'pdf') setPdfTargetPage(page);
-    captureSequence.current += 1;
-    setSelection(null);
-    setHighlights([]);
+    if (mode === 'pdf') setPdfTargetPage(session.activePage);
+    invalidateCapture();
+    sessionActions.clearAnchor();
+    setSelectionUi(null);
     window.getSelection()?.removeAllRanges();
     setViewMode(mode);
     emitReaderMetric('mode-change', { mode, kind: documentFile.kind });
-  }, [documentFile.kind, page, setPdfTargetPage, setSelection, setHighlights, setViewMode]);
+  }, [session.activePage, documentFile.kind, invalidateCapture, sessionActions, setPdfTargetPage, setSelectionUi, setViewMode]);
 
-  const toggleSidebar = () => {
+  const toggleSidebar = useCallback(() => {
     const next = !sidebarOpen;
     setSidebarOpen(next);
     if (next && window.innerWidth <= 1100) setAssistantOpen(false);
-  };
-
+  }, [sidebarOpen, setSidebarOpen, setAssistantOpen]);
   const toggleAssistant = useCallback(() => {
     const next = !assistantOpen;
     setAssistantOpen(next);
     if (next && mobile) setSidebarOpen(false);
   }, [assistantOpen, mobile, setAssistantOpen, setSidebarOpen]);
-
-  const onSidebarTabsKeyDown = useCallback((event) => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    event.preventDefault();
-    const tab = event.key === 'ArrowRight' || event.key === 'End' ? 'annotations' : 'outline';
-    setSidebarTab(tab);
-    window.requestAnimationFrame(() => document.getElementById(`reader-${tab}-tab`)?.focus());
-  }, [setSidebarTab]);
+  const showNotes = useCallback(() => {
+    setSidebarOpen(true);
+    setSidebarTab('annotations');
+    if (window.innerWidth <= 1100) setAssistantOpen(false);
+  }, [setSidebarOpen, setSidebarTab, setAssistantOpen]);
 
   const getPDFContext = useCallback(async (question, forPage) => {
     if (!forPage) return pdfIndex.totalPages ? searchPDFIndex(pdfIndex, question) : undefined;
@@ -589,30 +418,17 @@ export default function DocumentWorkspace({
     }
     return pdfPageContext({ ...pdfIndex, totalPages: currentPdf.numPages }, forPage, text, question);
   }, [currentPdf, pdfIndex]);
-  const showNotes = () => {
-    setSidebarOpen(true);
-    setSidebarTab('annotations');
-    if (window.innerWidth <= 1100) setAssistantOpen(false);
-  };
-  const retryMetadata = useCallback(() => setMetadataAttempt((value) => value + 1), [setMetadataAttempt]);
-  const clearSelection = useCallback(() => {
-    captureSequence.current += 1;
-    setSelectionError('');
-    setSelection(null);
-    setHighlights((current) => current.filter((item) => item.kind !== 'selection'));
-    window.getSelection()?.removeAllRanges();
-  }, [setSelectionError, setSelection, setHighlights]);
 
   useLayoutEffect(() => {
     const toolbar = selectionToolbarRef.current;
-    if (!toolbar || !selection?.position) return;
-    const { center, top, bottom } = selection.position;
+    if (!toolbar || !selectionUi?.position) return;
+    const { center, top, bottom } = selectionUi.position;
     const { offsetWidth: width, offsetHeight: height } = toolbar;
     const header = 58;
     const floor = window.innerHeight - (mobile ? 76 : 8);
     toolbar.style.left = `${Math.max(8, Math.min(window.innerWidth - width - 8, center - width / 2))}px`;
     toolbar.style.top = `${top - height - 8 >= header ? top - height - 8 : bottom + height + 8 <= floor ? bottom + 8 : Math.max(header, floor - height)}px`;
-  }, [mobile, selection]);
+  }, [mobile, selectionUi]);
 
   const toggleGeometry = (shape) => {
     if (!authenticated) { onRequireAuth?.(); return; }
@@ -625,6 +441,9 @@ export default function DocumentWorkspace({
     setNoteSelection({ anchor });
   };
 
+  const notice = selectionError || selectionCapture.error || (!noteSelection && annotations.error) || (pdfMode && (pdfIdentity.error || pdfHashError));
+  const showRetryPDF = Boolean(pdfIdentity.error || pdfHashError);
+
   return (
     <div className={`document-workspace${sidebarOpen ? ' sidebar-open' : ''}${assistantOpen ? ' assistant-open' : ''}`}>
       <a className="skip-link reader-skip-link" href="#reader-document-content">Aller au document</a>
@@ -633,67 +452,39 @@ export default function DocumentWorkspace({
           <FiWifiOff aria-hidden="true" /> Hors connexion — la lecture déjà chargée reste disponible.
         </div>
       )}
-      {(selectionError || (!noteSelection && annotations.error) || (pdfMode && (pdfIdentity.error || pdfHashError))) && (
+      {session.staleRevision && (
         <div className="reader-notice" role="status">
-          <span>{selectionError || (pdfMode && (pdfIdentity.error || pdfHashError)) || annotations.error}</span>
-          {(pdfIdentity.error || pdfHashError) && <button type="button" onClick={retryPDF}>Réessayer</button>}
-          {selectionError && <button type="button" aria-label="Fermer le message" onClick={() => setSelectionError('')}><FiX aria-hidden="true" /></button>}
+          <span>La version du document a changé. Vérifiez la sélection avant de l’utiliser.</span>
+          <button type="button" onClick={sessionActions.verify}>Vérifier</button>
         </div>
       )}
-      <header className="reader-header">
-        <button type="button" onClick={onClose} aria-label="Revenir à la bibliothèque"><FiChevronLeft aria-hidden="true" /></button>
-        <div className="reader-title">
-          <FiBookOpen aria-hidden="true" />
-          <span><strong>{metadata?.title || documentFile.name}</strong><small>{documentFile.path}</small></span>
-        </div>
-        <div className="reader-center-controls">
-          {pdfAvailable && structuredReady && (
-            <div className="reader-mode-switch" role="group" aria-label="Mode de lecture">
-              <button type="button" aria-pressed={viewMode === 'pdf'} className={viewMode === 'pdf' ? 'active' : ''} onClick={() => selectViewMode('pdf')}><FiBookOpen aria-hidden="true" /> PDF</button>
-              <button type="button" aria-pressed={viewMode === 'structured'} className={viewMode === 'structured' ? 'active' : ''} onClick={() => selectViewMode('structured')}><FiFileText aria-hidden="true" /> Structuré</button>
-            </div>
-          )}
-          {viewMode === 'pdf' ? (
-            <div className="reader-page-controls">
-              <label>
-                <span className="sr-only">Page</span>
-                <input
-                  type="number"
-                  min="1"
-                  max={pageCount || undefined}
-                  value={page}
-                  onChange={(event) => changePage(event.target.value)}
-                />
-              </label>
-              <span>/ {pageCount || '—'}</span>
-              <button type="button" onClick={() => setZoom((value) => Math.max(0.5, value - 0.1))} aria-label="Réduire le zoom"><FiMinus /></button>
-              <span>{Math.round(zoom * 100)} %</span>
-              <button type="button" onClick={() => setZoom((value) => Math.min(2.2, value + 0.1))} aria-label="Augmenter le zoom"><FiPlus /></button>
-            </div>
-          ) : (
-            <span className="reader-structured-label"><FiFileText aria-hidden="true" /> Lecture accessible</span>
+      {notice && (
+        <div className="reader-notice" role="status">
+          <span>{notice}</span>
+          {showRetryPDF && <button type="button" onClick={source.retryPDF}>Réessayer</button>}
+          {(selectionError || selectionCapture.error) && (
+            <button type="button" aria-label="Fermer le message" onClick={() => { setSelectionError(''); selectionCapture.clearError(); }}><FiX aria-hidden="true" /></button>
           )}
         </div>
-        <div className="reader-header-actions">
-          <button
-            type="button"
-            className={sidebarOpen ? 'active' : ''}
-            onClick={toggleSidebar}
-            aria-label={sidebarOpen ? 'Masquer le plan et les notes' : 'Afficher le plan et les notes'}
-            aria-expanded={sidebarOpen}
-            aria-controls="reader-sidebar-panel"
-          ><FiSidebar aria-hidden="true" /><span>Notes</span></button>
-          <button
-            type="button"
-            className={assistantOpen ? 'active' : ''}
-            onClick={toggleAssistant}
-            aria-label={assistantOpen ? 'Masquer l’assistant' : 'Afficher l’assistant'}
-            aria-expanded={assistantOpen}
-            aria-controls="reader-assistant-panel"
-          ><FiColumns aria-hidden="true" /><span>Assistant</span></button>
-          <button type="button" onClick={onClose} aria-label="Fermer le lecteur"><FiX /></button>
-        </div>
-      </header>
+      )}
+      <ReaderHeader
+        title={metadata?.title || documentFile.name}
+        path={documentFile.path}
+        pdfAvailable={pdfAvailable}
+        structuredReady={structuredReady}
+        pdfView={viewMode === 'pdf'}
+        page={session.activePage}
+        pageCount={pageCount}
+        zoom={zoom}
+        onZoom={setZoom}
+        onPage={changePage}
+        sidebarOpen={sidebarOpen}
+        assistantOpen={assistantOpen}
+        onClose={onClose}
+        onSelectViewMode={selectViewMode}
+        onToggleSidebar={toggleSidebar}
+        onToggleAssistant={toggleAssistant}
+      />
 
       <div className="reader-body">
         {mobile && sidebarOpen && (
@@ -702,76 +493,42 @@ export default function DocumentWorkspace({
             className="reader-panel-backdrop"
             tabIndex="-1"
             aria-hidden="true"
-            onClick={() => {
-              setSidebarOpen(false);
-              setAssistantOpen(false);
-            }}
+            onClick={() => { setSidebarOpen(false); setAssistantOpen(false); }}
           />
         )}
-        {sidebarOpen && (
-          <aside id="reader-sidebar-panel" className="reader-sidebar" aria-label="Plan et annotations du document">
-            <button type="button" className="reader-panel-close" onClick={() => setSidebarOpen(false)} aria-label="Fermer le plan et les notes"><FiX aria-hidden="true" /></button>
-            <div className={`reader-docling-state ${ready ? 'ready' : 'fallback'}`}>
-              <i />
-              <span><strong>{pdfMode ? 'PDF original' : (structuredReady ? 'Structure Docling prête' : 'Lecture originale')}</strong><small>{pdfMode ? (ready ? 'Sélection, notes et IA sur le PDF' : 'Vérification de la version du PDF…') : readerStatus(metadata, metadataError)}</small></span>
-              {metadataError && !pdfMode && (
-                <button type="button" onClick={retryMetadata} disabled={!online} aria-label="Réessayer de charger la structure">
-                  <FiRefreshCw aria-hidden="true" />
-                </button>
-              )}
-            </div>
-            <div className="reader-sidebar-tabs" role="tablist" aria-label="Navigation du document" onKeyDown={onSidebarTabsKeyDown}>
-              <button id="reader-outline-tab" type="button" role="tab" aria-controls="reader-outline-panel" aria-selected={sidebarTab === 'outline'} tabIndex={sidebarTab === 'outline' ? 0 : -1} className={sidebarTab === 'outline' ? 'active' : ''} onClick={() => setSidebarTab('outline')}><FiList aria-hidden="true" /> Plan</button>
-              <button id="reader-annotations-tab" type="button" role="tab" aria-controls="reader-annotations-panel" aria-selected={sidebarTab === 'annotations'} tabIndex={sidebarTab === 'annotations' ? 0 : -1} className={sidebarTab === 'annotations' ? 'active' : ''} onClick={() => setSidebarTab('annotations')}><FiEdit3 aria-hidden="true" /> Notes <i>{annotations.items.length}</i></button>
-            </div>
-            {sidebarTab === 'outline' ? (
-              <div id="reader-outline-panel" role="tabpanel" aria-labelledby="reader-outline-tab">
-                <nav aria-label="Plan du document">
-                  <h2>Plan du document</h2>
-                {metadata?.outline?.length > 0 ? metadata.outline.map((item) => (
-                  <button
-                    key={item.blockId}
-                    type="button"
-                    className={item.page === page ? 'current' : ''}
-                    aria-current={item.page === page ? 'location' : undefined}
-                    style={{ paddingLeft: `${12 + Math.min(item.level, 4) * 8}px` }}
-                    onClick={() => openOutlineItem(item)}
-                  >
-                    <span>{item.label}</span>
-                    {item.page > 0 && <small>{item.page}</small>}
-                  </button>
-                )) : (
-                  <p>{metadataError || 'Le plan apparaîtra lorsque la structure sera disponible.'}</p>
-                )}
-                </nav>
-              </div>
-            ) : (
-              <div id="reader-annotations-panel" role="tabpanel" aria-labelledby="reader-annotations-tab">
-                <AnnotationPanel
-                  items={annotations.items}
-                  authenticated={authenticated}
-                  loading={annotations.loading}
-                  saving={annotations.saving}
-                  error={annotations.error}
-                  onRequireAuth={onRequireAuth}
-                  onOpen={openAnnotation}
-                  onUpdate={annotations.update}
-                  onDelete={annotations.remove}
-                  onRetry={() => void annotations.reload()}
-                  onExport={pdfMode ? () => exportPDFAnnotations(annotations.items, documentFile.path, pdfRevision) : undefined}
-                />
-              </div>
-            )}
-          </aside>
-        )}
+        <ReaderSidebar
+          open={sidebarOpen}
+          ready={ready}
+          pdfMode={pdfMode}
+          structuredReady={structuredReady}
+          statusLabel={readerStatus(metadata, metadataError)}
+          metadataError={metadataError}
+          online={online}
+          authenticated={authenticated}
+          onRequireAuth={onRequireAuth}
+          outline={metadata?.outline}
+          page={session.activePage}
+          annotations={annotations}
+          tab={sidebarTab}
+          onTabChange={setSidebarTab}
+          onClose={() => setSidebarOpen(false)}
+          onRetryMetadata={source.retryMetadata}
+          onOpenAnnotation={openAnnotation}
+          onOpenOutline={(item) => {
+            if (Number(item?.page) > 0) sessionActions.setPage(Number(item.page));
+            if (viewMode === 'structured') void structuredRef.current?.scrollToBlock(item?.blockId, item?.ordinal);
+            else changePage(item?.page || 1);
+          }}
+          onExportAnnotations={pdfMode ? () => exportPDFAnnotations(annotations.items, documentFile.path, pdfRevision) : undefined}
+        />
 
         <main
           id="reader-document-content"
           className="reader-document"
           tabIndex="-1"
-          onPointerUp={() => { if (!geometryMode) window.setTimeout(() => void captureSelection(false), 0); }}
+          onPointerUp={() => { if (!geometryMode) window.setTimeout(() => void selectionCapture.capture(false), 0); }}
           onKeyUp={(event) => {
-            if (!geometryMode && event.shiftKey) window.setTimeout(() => void captureSelection(true), 0);
+            if (!geometryMode && event.shiftKey) window.setTimeout(() => void selectionCapture.capture(true), 0);
           }}
         >
           {viewMode === 'pdf' && pdfAvailable ? (
@@ -789,7 +546,7 @@ export default function DocumentWorkspace({
               onFirstPage={onPdfFirstPage}
               onPageChange={onVisiblePage}
               onError={onPdfError}
-              onRetry={retryPDF}
+              onRetry={source.retryPDF}
             />
           ) : structuredReady && metadata?.artifactId ? (
             <StructuredReader
@@ -808,7 +565,7 @@ export default function DocumentWorkspace({
               <strong>Lecture structurée indisponible</strong>
               <p>{metadataError || readerStatus(metadata, metadataError)}</p>
               <span className="reader-recovery-actions">
-                {metadataError && <button type="button" onClick={retryMetadata} disabled={!online}><FiRefreshCw aria-hidden="true" /> Réessayer</button>}
+                {metadataError && <button type="button" onClick={source.retryMetadata} disabled={!online}><FiRefreshCw aria-hidden="true" /> Réessayer</button>}
                 <button type="button" onClick={onClose}>Revenir à la bibliothèque</button>
               </span>
             </div>
@@ -816,8 +573,7 @@ export default function DocumentWorkspace({
         </main>
 
         <ReaderAssistant
-          ref={assistantRef}
-          key={`${documentFile.path}:${viewMode}:${pdfMode ? pdfRevision : metadata?.artifactId || ''}`}
+          key={`${documentFile.path}:${viewMode}`}
           document={{
             ...metadata,
             sourcePath: documentFile.path,
@@ -826,11 +582,15 @@ export default function DocumentWorkspace({
           }}
           open={assistantOpen}
           onShowNotes={showNotes}
-          currentPage={page}
+          currentPage={session.activePage}
           pdfIndex={pdfIndex}
           getPDFContext={getPDFContext}
-          selection={selection}
+          selection={activeAnchor ? { anchor: activeAnchor } : null}
+          askRequest={session.pendingAsk}
+          onAskHandled={sessionActions.consumeAsk}
+          stale={session.staleRevision}
           onCitation={openCitation}
+          onStreamCitation={previewCitation}
           onClose={() => setAssistantOpen(false)}
         />
       </div>
@@ -840,7 +600,7 @@ export default function DocumentWorkspace({
         <button type="button" aria-pressed={geometryMode === 'ink'} onClick={() => toggleGeometry('ink')}>Tracer</button>
         {geometryMode && <span role="status">Glissez sur une page · Échap pour annuler</span>}
       </div>}
-      {selection && (
+      {activeAnchor && (
         <div
           ref={selectionToolbarRef}
           className="reader-selection-toolbar"
@@ -848,11 +608,11 @@ export default function DocumentWorkspace({
           aria-orientation="horizontal"
           aria-label="Actions sur la sélection"
         >
-          <button type="button" disabled={!ready || annotations.saving} onClick={() => void keepHighlight()}>Surligner</button>
-          <button type="button" disabled={!ready || annotations.saving} onClick={startNote}>Ajouter une note</button>
-          <button type="button" disabled={!ready} onClick={() => askSelection({})}>Poser une question</button>
+          <button type="button" disabled={!ready || session.staleRevision || annotations.saving} onClick={() => void keepHighlight()}>Surligner</button>
+          <button type="button" disabled={!ready || session.staleRevision || annotations.saving} onClick={startNote}>Ajouter une note</button>
+          <button type="button" disabled={!ready || session.staleRevision} onClick={() => askSelection({})}>Poser une question</button>
           {ACTIONS.map((action) => (
-            <button key={action.label} type="button" disabled={!ready} onClick={() => askSelection(action)}>{action.label}</button>
+            <button key={action.label} type="button" disabled={!ready || session.staleRevision} onClick={() => askSelection(action)}>{action.label}</button>
           ))}
           <button type="button" className="close" onClick={clearSelection} aria-label="Fermer les actions de sélection"><FiX aria-hidden="true" /></button>
         </div>
@@ -872,11 +632,6 @@ export default function DocumentWorkspace({
 
 function isMobileReader() {
   return typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 760px)').matches);
-}
-
-function selectionElement(node) {
-  if (!node) return null;
-  return node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
 }
 
 function readerStatus(metadata, error) {
