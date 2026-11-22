@@ -110,3 +110,21 @@ jobs:
           curl -fsS --retry 5 -D "$RUNNER_TEMP/version-headers" "${origin%/}/version.json" -o "$RUNNER_TEMP/version.json"
           grep -qi '^cache-control:.*no-store' "$RUNNER_TEMP/version-headers"
           cmp dist/version.json "$RUNNER_TEMP/version.json"
+
+  deploy-go-staging:
+    name: Deploy Go API (staging)
+    if: >-
+      github.event_name == 'push' && github.repository == 'tiffank1802/hf-file-viewer' &&
+      (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/arena/7b81b136-hf-file-viewer')
+    needs: [web, api]
+    permissions:
+      contents: read
+      id-token: write
+    # Overrides the workflow-level group: a new push must not cancel a deploy.
+    concurrency:
+      group: go-staging-deploy
+      cancel-in-progress: false
+    uses: ./.github/workflows/go-cloudrun-deploy.yml
+    with:
+      environment: staging
+      target: staging

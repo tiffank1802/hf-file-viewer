@@ -1,0 +1,28 @@
+name: Deploy Go API to production
+
+# Manual only. The approval gate is the `production` GitHub Environment,
+# applied inside the reusable workflow. No Worker, Space or Appwrite change is
+# made here: only the Cloud Run revision of the Go API is updated.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type "deploy" to confirm the production deployment.
+        required: true
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Deploy Go API (production)
+    if: >-
+      github.repository == 'tiffank1802/hf-file-viewer' &&
+      inputs.confirm == 'deploy'
+    uses: ./.github/workflows/go-cloudrun-deploy.yml
+    with:
+      environment: production
+      target: production

@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: pdf-reader-checks-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   reader:
     name: Web, Go and browser integration

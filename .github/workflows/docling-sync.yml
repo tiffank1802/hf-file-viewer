@@ -1,0 +1,42 @@
+name: Docling periodic sync
+
+# The Space owns an internal 6-hour scheduler, but a free Space goes to sleep
+# and executes nothing while asleep. This cron only calls POST /api/sync; it
+# never redeploys the Space and never runs the destructive prune in
+# scripts/deploy-space.js. Minute 17 avoids the top-of-hour wake-up cohort.
+# The 6-hour cadence matches SYNC_INTERVAL_SECONDS=21600 inside the Space.
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      retry_failed:
+        description: Retry documents previously recorded as failed.
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docling-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Trigger Docling and wait for completion
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - name: Check out the current commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Trigger sync and poll /api/status
+        env:
+          DOCLING_SPACE_URL: ${{ vars.DOCLING_SPACE_URL }}
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          RETRY_FAILED: ${{ inputs.retry_failed }}
+          POLL_TIMEOUT_SECONDS: ${{ vars.DOCLING_POLL_TIMEOUT_SECONDS || '5400' }}
+        run: bash scripts/ci-docling-sync.sh

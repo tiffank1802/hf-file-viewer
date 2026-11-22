@@ -1,0 +1,156 @@
+name: Deploy Go API to Cloud Run (reusable)
+
+# Reusable deployment mechanics for the Go API. Callers own the trigger and the
+# GitHub environment (approval gate). This workflow never writes GO_API_ORIGIN
+# and never rebuilds the service environment: Cloud Run keeps its existing
+# variables and Secret Manager references when only the source/image changes.
+#
+# scripts/deploy-cloudrun.js is intentionally NOT used here: it passes
+# --env-vars-file with a fixed key list (~25 keys) and rewrites wrangler.jsonc
+# unless --no-origin is set. Replaying that key list in CI would silently drop
+# AI/Appwrite configuration that is not present in the runner environment.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub environment providing the approval gate and scoped vars.
+        required: true
+        type: string
+      target:
+        description: Logical target, staging or production; selects the service and Worker vars.
+        required: true
+        type: string
+      region:
+        description: Optional region override; otherwise GCP_REGION or europe-west1.
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: go-cloudrun-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy Go API (${{ inputs.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Check out the validated commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Authenticate to Google Cloud with OIDC / Workload Identity Federation
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          create_credentials_file: true
+          export_environment_variables: true
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
+
+      - name: Validate deployment inputs
+        env:
+          TARGET: ${{ inputs.target }}
+          PROJECT: ${{ vars.GOOGLE_CLOUD_PROJECT }}
+          SERVICE_STAGING: ${{ vars.GO_STAGING_SERVICE }}
+          SERVICE_PRODUCTION: ${{ vars.GO_PRODUCTION_SERVICE }}
+          WORKER_STAGING: ${{ vars.CLOUDFLARE_STAGING_URL }}
+          WORKER_PRODUCTION: ${{ vars.CLOUDFLARE_PRODUCTION_URL }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            staging)   service="$SERVICE_STAGING";   worker="$WORKER_STAGING" ;;
+            production) service="$SERVICE_PRODUCTION"; worker="$WORKER_PRODUCTION" ;;
+            *) echo "::error::Invalid target '$TARGET': expected staging or production."; exit 1 ;;
+          esac
+          if [ -z "$PROJECT" ] || [ -z "$service" ] || [ -z "$worker" ]; then
+            echo '::error::Set GOOGLE_CLOUD_PROJECT, the target service var and the target Worker URL var.'
+            exit 1
+          fi
+          case "$worker" in
+            https://*) ;;
+            *) echo '::error::Worker URL vars must be HTTPS origins.'; exit 1 ;;
+          esac
+          printf '%s\n' "$service" > "$RUNNER_TEMP/service-name"
+          printf '%s\n' "${worker%/}" > "$RUNNER_TEMP/worker-origin"
+
+      - name: Build and deploy the image, preserving the service environment
+        env:
+          PROJECT: ${{ vars.GOOGLE_CLOUD_PROJECT }}
+          GCP_REGION: ${{ vars.GCP_REGION }}
+          REGION_INPUT: ${{ inputs.region }}
+        run: |
+          set -euo pipefail
+          service="$(cat "$RUNNER_TEMP/service-name")"
+          region="${REGION_INPUT:-${GCP_REGION:-europe-west1}}"
+          # No --env-vars-file / --set-env-vars / --set-secrets and no origin write.
+          # --source builds backend/Dockerfile via Cloud Build, then updates the
+          # service revision; Cloud Run retains all other configuration.
+          gcloud run deploy "$service" \
+            --source backend \
+            --region "$region" \
+            --project "$PROJECT" \
+            --quiet
+
+      - name: Resolve the deployed service origin
+        env:
+          PROJECT: ${{ vars.GOOGLE_CLOUD_PROJECT }}
+          GCP_REGION: ${{ vars.GCP_REGION }}
+          REGION_INPUT: ${{ inputs.region }}
+        run: |
+          set -euo pipefail
+          service="$(cat "$RUNNER_TEMP/service-name")"
+          region="${REGION_INPUT:-${GCP_REGION:-europe-west1}}"
+          origin="$(gcloud run services describe "$service" \
+            --region "$region" --project "$PROJECT" \
+            --format='value(status.url)')"
+          if [ -z "$origin" ]; then
+            echo '::error::Cloud Run did not return a service URL.'
+            exit 1
+          fi
+          printf '%s\n' "${origin%/}" > "$RUNNER_TEMP/go-origin"
+
+      # Worker /api/health is served by Cloudflare and does not check Go.
+      # Direct health must report backend=go; allow up to ~2 min for a cold
+      # start (the existing service uses --min-instances 0).
+      - name: Verify the Go backend directly
+        run: |
+          set -euo pipefail
+          origin="$(cat "$RUNNER_TEMP/go-origin")"
+          for attempt in $(seq 1 12); do
+            code="$(curl -sS -o "$RUNNER_TEMP/go-health.json" -w '%{http_code}' \
+              --max-time 60 "${origin}/api/health" || true)"
+            if [ "$code" = "200" ] && jq -e '.ok == true and .backend == "go"' \
+              "$RUNNER_TEMP/go-health.json" >/dev/null 2>&1; then
+              echo "Go health OK at ${origin}/api/health"
+              exit 0
+            fi
+            echo "::notice::Go health not ready (HTTP ${code}), attempt ${attempt}/12"
+            sleep 10
+          done
+          echo '::error::Direct Go /api/health check failed after 12 attempts.'
+          exit 1
+
+      # This route is proxied by the Worker to GO_API_ORIGIN. A 501 or a body
+      # without backend=go means an unstable/wrong origin or a broken binding.
+      - name: Verify the Worker-proxied Go route
+        run: |
+          set -euo pipefail
+          worker="$(cat "$RUNNER_TEMP/worker-origin")"
+          code="$(curl -sS -o "$RUNNER_TEMP/proxy-status.json" -w '%{http_code}' \
+            --max-time 45 "${worker}/api/chat/status" || true)"
+          if [ "$code" = "200" ] && jq -e '.ok == true and .backend == "go"' \
+            "$RUNNER_TEMP/proxy-status.json" >/dev/null 2>&1; then
+            echo "Worker proxy OK at ${worker}/api/chat/status"
+            exit 0
+          fi
+          echo "::error::Worker proxy check failed (HTTP ${code}). Check GO_API_ORIGIN on the target Worker."
+          exit 1
