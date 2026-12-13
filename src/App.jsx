@@ -62,6 +62,9 @@ export default function App() {
   const favoritePaths = favorites.paths;
   const pinned = useMemo(() => orderPinnedFolders(favoriteItems.filter((item) => item.type === 'directory'), personal.pinnedOrder), [favoriteItems, personal.pinnedOrder]);
   const favoritesAlert = favorites.sync.actionError
+    || (!auth.isAuthenticated && favorites.pendingCount > 0
+      ? `${favorites.pendingCount} modification(s) enregistrée(s) sur cet appareil. Connecte-toi pour les synchroniser à ton compte.`
+      : null)
     || (['write-failed', 'read-failed', 'unprovisioned', 'import', 'disabled'].includes(favorites.sync.state) ? favorites.sync.error : null);
   const favoritesAlertKey = favoritesAlert ? `${favorites.sync.state}::${favoritesAlert}` : null;
 
@@ -232,6 +235,9 @@ export default function App() {
               <button type="button" onClick={() => void favorites.sync.retry()}>Réessayer</button>
             ) : (
               <button type="button" onClick={() => openAuth('signin')}>Se connecter</button>
+            )}
+            {favorites.pendingCount > 0 && (
+              <button type="button" onClick={() => favorites.clearPendingLocal()}>Effacer les modifications en attente</button>
             )}
             <button type="button" onClick={() => { favorites.sync.clearActionError(); setDismissedAlertKey(favoritesAlertKey); }}>Fermer</button>
           </span>

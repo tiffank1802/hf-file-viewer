@@ -1312,6 +1312,7 @@ body.reader-open { overflow: hidden; }
 .reader-annotation-item.color-blue { border-left-color: #4e91da; }
 .reader-annotation-item.color-pink { border-left-color: #d96b9d; }
 .reader-annotation-item.needs-review { border-left-color: #b87515; background: #fffbf2; }
+.annotation-pending { display: inline-flex; align-items: center; margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: var(--green-pale); color: var(--green-deep); font-size: 0.62rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; vertical-align: middle; }
 .reader-annotation-target { display: grid; gap: 5px; width: 100%; padding: 9px 9px 6px; border: 0; background: transparent; color: var(--ink); text-align: left; cursor: pointer; }
 .reader-annotation-target > span { display: inline-flex; align-items: center; gap: 4px; color: var(--green-deep); font-size: .56rem; font-weight: 800; }
 .reader-annotation-target > small { color: var(--ink-faint); font-size: .52rem; }

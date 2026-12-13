@@ -15,7 +15,11 @@ export default function AnnotationPanel({
   onRetry,
   onExport,
 }) {
-  if (!authenticated) {
+  const allItems = Array.isArray(items) ? items : [];
+  // Guests hold no server annotations, but their queued locals must stay
+  // visible (and editable) until login flushes them to the server.
+  const visibleItems = authenticated ? allItems : allItems.filter((item) => item.pending);
+  if (!authenticated && visibleItems.length === 0) {
     return (
       <div className="reader-annotation-empty">
         <strong>Annotations privées</strong>
@@ -24,11 +28,11 @@ export default function AnnotationPanel({
       </div>
     );
   }
-  if (loading && items.length === 0) return <p className="reader-annotation-message">Chargement des annotations…</p>;
+  if (loading && visibleItems.length === 0) return <p className="reader-annotation-message">Chargement des annotations…</p>;
 
   return (
     <div className="reader-annotation-list">
-      {onExport && items.length > 0 && <button type="button" className="reader-dock-tab reader-export" disabled={loading} onClick={onExport}>Exporter mes annotations (JSON)</button>}
+      {onExport && visibleItems.length > 0 && <button type="button" className="reader-dock-tab reader-export" disabled={loading} onClick={onExport}>Exporter mes annotations (JSON)</button>}
       {loading && <p className="reader-annotation-message" role="status">Actualisation des annotations…</p>}
       {error && (
         <div className="reader-annotation-error" role="alert">
@@ -36,13 +40,13 @@ export default function AnnotationPanel({
           <button type="button" onClick={onRetry}><FiRefreshCw aria-hidden="true" /> Réessayer</button>
         </div>
       )}
-      {items.length === 0 && !error && (
+      {visibleItems.length === 0 && !error && (
         <div className="reader-annotation-empty compact">
           <strong>Aucune annotation</strong>
           <p>Sélectionnez un passage, puis choisissez Surligner ou Ajouter une note.</p>
         </div>
       )}
-      {items.map((item) => (
+      {visibleItems.map((item) => (
         <AnnotationItem
           key={item.id}
           item={item}
@@ -70,6 +74,7 @@ function AnnotationItem({ item, saving, onOpen, onUpdate, onDelete }) {
       <button type="button" className="reader-annotation-target" onClick={() => onOpen(item)}>
         <span><FiMapPin aria-hidden="true" /> {item.page ? `Page ${item.page}` : 'Passage structuré'}</span>
         <small>{review ? 'À vérifier : ancienne version ou ancienne structure' : shape || (item.kind === 'note' ? 'Note privée' : 'Surlignage privé')}</small>
+        {item.pending && <span className="annotation-pending">En attente</span>}
         <blockquote>{item.anchor?.quote || (shape ? 'Annotation graphique privée' : 'Passage ancré dans le document')}</blockquote>
       </button>
       {editing ? (

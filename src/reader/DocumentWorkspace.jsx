@@ -385,9 +385,8 @@ export default function DocumentWorkspace({
 
   const startNote = useCallback(() => {
     if (!activeAnchor || !ready) return;
-    if (!authenticated) { onRequireAuth?.(); return; }
     setNoteSelection({ anchor: activeAnchor });
-  }, [authenticated, onRequireAuth, ready, activeAnchor, setNoteSelection]);
+  }, [ready, activeAnchor, setNoteSelection]);
   const closeNote = useCallback(() => setNoteSelection(null), [setNoteSelection]);
   const saveNote = useCallback(async ({ body, color }) => {
     if (!noteSelection?.anchor) return;
@@ -525,7 +524,6 @@ export default function DocumentWorkspace({
   }, [mobile, selectionUi]);
 
   const toggleGeometry = (shape) => {
-    if (!authenticated) { onRequireAuth?.(); return; }
     clearSelection();
     setGeometryMode((current) => current === shape ? '' : shape);
     if (mobile) { setSidebarOpen(false); setAssistantOpen(false); }
