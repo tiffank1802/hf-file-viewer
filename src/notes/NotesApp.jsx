@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { FiChevronDown, FiChevronRight, FiFileText, FiFolder, FiHome, FiPlus, FiSearch, FiTrash2, FiX } from 'react-icons/fi';
-import { FileTypeIcon } from '../components/Icons.jsx';
+import { FiFileText, FiHome, FiMoreHorizontal, FiPlus, FiSearch, FiTrash2, FiX } from 'react-icons/fi';
 import { useAuth } from '../hooks/useAuth.js';
-import { canOpenStructuredReader } from '../reader/route.js';
 import { pendingAnnotationItems } from '../reader/useReaderAnnotations.js';
 import { listPDFAnnotations } from '../services/annotations.js';
 import { fileProxyUrl } from '../services/api.js';
@@ -24,8 +22,7 @@ import {
 } from '../services/canvasesApi.js';
 import { readPendingMutations, removeMutation } from '../services/mutationQueue.js';
 import { fetchPDFRevision, hashPDFBytes } from '../services/reader.js';
-import { getExtension, normalizeBucketItem } from '../utils/files.js';
-import { apiCredentials, apiUrl, isTauriRuntime } from '../utils/runtime.js';
+import { isTauriRuntime } from '../utils/runtime.js';
 import { layoutPdfPages, pdfAnnotationToElements, stripPdfPageImages } from './canvasModel.js';
 import CanvasWorkspace from './CanvasWorkspace.jsx';
 
@@ -41,59 +38,15 @@ import CanvasWorkspace from './CanvasWorkspace.jsx';
 
 const SAVE_DEBOUNCE_MS = 800;
 
-/**
- * Direct bucket tree fetch for the Documents sidebar section. This mirrors
- * the Explorer pipeline exactly (useFolder -> folderReader -> services/api
- * fetchTree -> getJson): apiUrl(...) + apiCredentials() + Accept header,
- * with items normalized by normalizeBucketItem. Unlike folderReader there
- * is no offline-fallback swap here: failures throw so the section can show
- * its error row + retry instead of silently rendered fallback data.
- * Endpoint: GET /api/tree?prefix=<encoded> (prefix omitted at the root,
- * exactly as services/api fetchTree does).
- */
-async function fetchTree(prefix = '', signal) {
-  const query = prefix ? `?prefix=${encodeURIComponent(prefix)}` : '';
-  const response = await fetch(apiUrl(`/api/tree${query}`), {
-    signal,
-    credentials: apiCredentials(),
-    headers: { Accept: 'application/json' },
-  });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(payload?.error || 'Documents indisponibles pour le moment.');
-    error.status = response.status;
-    throw error;
-  }
-  return {
-    ...payload,
-    items: Array.isArray(payload?.items) ? payload.items.map(normalizeBucketItem) : [],
-  };
-}
-
-/** Directories first, then the French numeric name order Explorer uses. */
-function sortTreeItems(items) {
-  return [...items].sort((a, b) => {
-    if (a.type !== b.type) return a.type === 'directory' ? -1 : 1;
-    return String(a.name || '').localeCompare(String(b.name || ''), 'fr', { numeric: true, sensitivity: 'base' });
-  });
-}
-
 /** Basename of a bucket path, for document-linked canvas subtitles. */
 function documentBasename(path) {
   return String(path || '').split('/').filter(Boolean).at(-1) || String(path || '');
 }
 
-/** Inline indentation for a tree row at `depth` (root rows: depth 0). */
-function treeRowStyle(depth) {
-  return { paddingLeft: `calc(6px + ${depth} * 16px)` };
-}
-
 /**
- * ?page= deep links (/notes?path=<doc>&page=<n>) are accepted in the URL
- * but deliberately not threaded into the canvas here: CanvasWorkspace
- * owns pan/zoom internally (reset to {32, 32} per canvas) and exposes no
- * initial-page/initial-pan prop — goToPdfPage is internal to it. Until
- * that prop exists, a ?page= link opens the document canvas at page 1.
+ * ?page= deep links (/notes?path=<doc>&page=<n>) thread into
+ * CanvasWorkspace via initialPdfPageIndex (1-based; the workspace
+ * centers that page once the pdf-page layout exists).
  */
 function routeFromLocation() {
   const match = window.location.pathname.match(/^\/notes(?:\/([^/]+))?/);
@@ -150,20 +103,43 @@ export default function NotesApp() {
   const [saveState, setSaveState] = useState('idle'); // idle | pending | saved | local
   const [notice, setNotice] = useState('');
   const [armedDeleteId, setArmedDeleteId] = useState(null);
-  // Documents (direct bucket browser) sidebar section: its own expand
-  // state (expanded by default), the expanded folder paths, and a
-  // per-prefix cache (prefix -> { status, items }) so re-expanding a
-  // folder never refetches it. The search filter does not apply here.
-  const [documentsExpanded, setDocumentsExpanded] = useState(true);
-  const [expandedFolders, setExpandedFolders] = useState(() => new Set());
-  const [treeCache, setTreeCache] = useState(() => new Map());
-  const [openingDocumentPath, setOpeningDocumentPath] = useState('');
   // PDF integration state, all keyed by canvas/document so a stale result
   // from a previous canvas can never render under a newly opened one.
   const [pdfPageLoaderState, setPdfPageLoaderState] = useState({ documentPath: '', loader: null });
   const [pdfUnavailableFor, setPdfUnavailableFor] = useState({ canvasId: null, documentPath: '', unavailable: false });
   const [importedBanner, setImportedBanner] = useState({ canvasId: null, documentPath: '', count: 0 });
   const [importBannerDismissed, setImportBannerDismissed] = useState(false);
+  const [notesMenuOpen, setNotesMenuOpen] = useState(false);
+  const [notesMenuDeleteArmed, setNotesMenuDeleteArmed] = useState(false);
+  const notesMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!notesMenuOpen) return undefined;
+    const onPointerDown = (event) => {
+      if (!notesMenuRef.current?.contains(event.target)) {
+        setNotesMenuOpen(false);
+        setNotesMenuDeleteArmed(false);
+      }
+    };
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setNotesMenuOpen(false);
+      setNotesMenuDeleteArmed(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [notesMenuOpen]);
+
+  useEffect(() => {
+    setNotesMenuOpen(false);
+    setNotesMenuDeleteArmed(false);
+  }, [currentCanvas?.id]);
 
   const saveTimerRef = useRef(null);
   const scheduledForRef = useRef(null);
@@ -176,8 +152,6 @@ export default function NotesApp() {
   const pdfProxyCacheRef = useRef(new Map());
   const pdfPageImageCacheRef = useRef(new Map());
   const pdfContextRef = useRef('');
-  const treeControllersRef = useRef(new Map());
-
   useEffect(() => {
     currentCanvasRef.current = currentCanvas;
   }, [currentCanvas]);
@@ -191,11 +165,6 @@ export default function NotesApp() {
   useEffect(() => () => {
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
-  }, []);
-
-  useEffect(() => () => {
-    for (const controller of treeControllersRef.current.values()) controller.abort();
-    treeControllersRef.current.clear();
   }, []);
 
   const showNotice = useCallback((message) => {
@@ -288,95 +257,12 @@ export default function NotesApp() {
   }, []);
 
   /**
-   * Load one tree prefix into the cache (root '' included). Cached and
-   * in-flight prefixes are skipped unless `force` (the error-row retry);
-   * a forced retry aborts the previous request for that prefix, and a
-   * stale controller can never overwrite a newer result.
-   */
-  const loadTreePrefix = useCallback(async (prefix = '', { force = false } = {}) => {
-    const cached = treeCache.get(prefix);
-    if (!force && cached && cached.status !== 'error') return;
-    if (!force && treeControllersRef.current.has(prefix)) return;
-    treeControllersRef.current.get(prefix)?.abort();
-    const controller = new AbortController();
-    treeControllersRef.current.set(prefix, controller);
-    setTreeCache((previous) => new Map(previous).set(prefix, {
-      status: 'loading',
-      items: previous.get(prefix)?.items ?? [],
-    }));
-    try {
-      const payload = await fetchTree(prefix, controller.signal);
-      if (treeControllersRef.current.get(prefix) !== controller) return;
-      const items = Array.isArray(payload?.items) ? payload.items : [];
-      setTreeCache((previous) => new Map(previous).set(prefix, { status: 'loaded', items }));
-    } catch (error) {
-      if (error?.name === 'AbortError') return;
-      if (treeControllersRef.current.get(prefix) !== controller) return;
-      setTreeCache((previous) => new Map(previous).set(prefix, { status: 'error', items: [] }));
-    } finally {
-      if (treeControllersRef.current.get(prefix) === controller) {
-        treeControllersRef.current.delete(prefix);
-      }
-    }
-  }, [treeCache]);
-
-  // Lazy root fetch: on mount (the section starts expanded) and again when
-  // re-expanded after a collapse — but never twice for a cached prefix.
-  useEffect(() => {
-    if (documentsExpanded && !treeCache.has('')) void loadTreePrefix('');
-  }, [documentsExpanded, loadTreePrefix, treeCache]);
-
-  function toggleFolder(path) {
-    const wasOpen = expandedFolders.has(path);
-    if (!wasOpen && !treeCache.has(path)) void loadTreePrefix(path);
-    setExpandedFolders((previous) => {
-      const next = new Set(previous);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
-  }
-
-  /**
    * PDF row click: open (find-or-create) the document's canvas. Server
    * canvases navigate to their canonical /notes/<id> URL carrying the
    * documentPath so the ?path effect resolves them; local-* canvases and
    * any lookup failure go through /notes?path=<doc> instead, which the
    * existing find-or-create flow knows how to canonicalize.
    */
-  async function handleOpenDocumentCanvas(path) {
-    if (!path || openingDocumentPath === path) return;
-    setOpeningDocumentPath(path);
-    try {
-      let canvas = null;
-      try {
-        canvas = await getOrCreateCanvasForDocument(path);
-      } catch {
-        canvas = null;
-      }
-      // Already editing this document's canvas: stay put instead of
-      // refetching it through the ?path effect and clobbering the
-      // in-flight debounced edits with the server copy.
-      if (canvas?.id && currentCanvasRef.current
-        && String(currentCanvasRef.current.id) === String(canvas.id)) {
-        return;
-      }
-      if (!canvas?.id) {
-        window.history.pushState({}, '', `/notes?path=${encodeURIComponent(path)}`);
-        setRoute({ id: null, documentPath: path });
-        return;
-      }
-      if (!isLocalCanvasId(canvas.id)) {
-        navigateToCanvas(canvas.id, { documentPath: path });
-      } else {
-        window.history.pushState({}, '', `/notes?path=${encodeURIComponent(path)}`);
-        setRoute({ id: null, documentPath: path });
-      }
-    } finally {
-      setOpeningDocumentPath((previous) => (previous === path ? '' : previous));
-    }
-  }
-
   const openCanvasById = useCallback(async (id) => {
     if (!id) {
       setCurrentCanvas(null);
@@ -873,121 +759,6 @@ export default function NotesApp() {
     && typeof pdfPageLoaderState.loader === 'function'
   ) ? pdfPageLoaderState.loader : null;
 
-  function renderTreeItems(prefix, depth) {
-    const entry = treeCache.get(prefix);
-    if (!entry || entry.status === 'loading') {
-      return (
-        <p className="notes-tree-status" style={treeRowStyle(depth)} role="status">
-          Chargement…
-        </p>
-      );
-    }
-    if (entry.status === 'error') {
-      return (
-        <div className="notes-tree-status is-error" style={treeRowStyle(depth)} role="alert">
-          <span>Documents indisponibles pour le moment</span>
-          <button
-            type="button"
-            className="notes-tree-retry"
-            onClick={() => void loadTreePrefix(prefix, { force: true })}
-          >
-            Réessayer
-          </button>
-        </div>
-      );
-    }
-    if (entry.items.length === 0) {
-      return (
-        <p className="notes-tree-status" style={treeRowStyle(depth)}>
-          Aucun élément
-        </p>
-      );
-    }
-    return sortTreeItems(entry.items).map((item) => renderTreeItem(item, depth));
-  }
-
-  function renderTreeItem(item, depth) {
-    const path = String(item.path || '');
-    if (!path) return null;
-    const name = item.name || documentBasename(path);
-    const rowStyle = treeRowStyle(depth);
-
-    if (item.type === 'directory') {
-      const open = expandedFolders.has(path);
-      return (
-        <div key={path}>
-          <div className="notes-tree-row" style={rowStyle}>
-            <button
-              type="button"
-              className={`notes-tree-toggle${open ? ' is-open' : ''}`}
-              aria-expanded={open}
-              aria-label={`${open ? 'Replier' : 'Déplier'} ${name}`}
-              onClick={() => toggleFolder(path)}
-            >
-              <FiChevronRight aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="notes-tree-folder"
-              aria-expanded={open}
-              title={path}
-              onClick={() => toggleFolder(path)}
-            >
-              <FiFolder aria-hidden="true" />
-              <span className="notes-tree-name">{name}</span>
-            </button>
-          </div>
-          {open ? <div className="notes-tree-children">{renderTreeItems(path, depth + 1)}</div> : null}
-        </div>
-      );
-    }
-
-    const icon = <FileTypeIcon kind={item.kind || 'file'} size={16} />;
-    const isPdf = getExtension(path) === 'pdf' || item.kind === 'pdf';
-    if (isPdf) {
-      return (
-        <button
-          key={path}
-          type="button"
-          className="notes-tree-row notes-tree-file"
-          style={rowStyle}
-          title={path}
-          disabled={openingDocumentPath === path}
-          onClick={() => void handleOpenDocumentCanvas(path)}
-        >
-          {icon}
-          <span className="notes-tree-name">{name}</span>
-        </button>
-      );
-    }
-    if (canOpenStructuredReader(path)) {
-      return (
-        <a
-          key={path}
-          className="notes-tree-row notes-tree-file"
-          style={rowStyle}
-          title={path}
-          href={`/read?path=${encodeURIComponent(path)}`}
-        >
-          {icon}
-          <span className="notes-tree-name">{name}</span>
-        </a>
-      );
-    }
-    return (
-      <div
-        key={path}
-        className="notes-tree-row notes-tree-file is-muted"
-        style={rowStyle}
-        title={path}
-        aria-disabled="true"
-      >
-        {icon}
-        <span className="notes-tree-name">{name}</span>
-      </div>
-    );
-  }
-
   return (
     <div className="notes-app">
       <aside className="notes-sidebar">
@@ -1018,26 +789,6 @@ export default function NotesApp() {
         <button type="button" className="notes-new-button" onClick={() => void handleCreate()}>
           <FiPlus aria-hidden="true" /> Nouvelle note
         </button>
-
-        <section className="notes-documents" aria-label="Documents">
-          <h2 className="notes-sidebar-heading">
-            <button
-              type="button"
-              className="notes-documents-toggle"
-              aria-expanded={documentsExpanded}
-              onClick={() => setDocumentsExpanded((previous) => !previous)}
-            >
-              <FiFolder aria-hidden="true" />
-              <span>Documents</span>
-              <FiChevronDown aria-hidden="true" className={documentsExpanded ? 'is-open' : ''} />
-            </button>
-          </h2>
-          {documentsExpanded ? (
-            <div className="notes-tree">{renderTreeItems('', 0)}</div>
-          ) : null}
-        </section>
-
-        <h2 className="notes-sidebar-heading">Mes notes</h2>
 
         <ul className="notes-list">
           {visibleCanvases.map((item) => {
@@ -1099,14 +850,52 @@ export default function NotesApp() {
               {saveLabel ? (
                 <span className="notes-save-status" role="status">{saveLabel}</span>
               ) : null}
-              {currentCanvas.documentPath ? (
-                <a
-                  className="notes-doc-chip"
-                  href={`/read?path=${encodeURIComponent(currentCanvas.documentPath)}`}
+              <div className="notes-menu-wrap" ref={notesMenuRef}>
+                <button
+                  type="button"
+                  className="notes-menu-toggle"
+                  aria-haspopup="true"
+                  aria-expanded={notesMenuOpen}
+                  aria-label="Menu de la note"
+                  onClick={() => {
+                    setNotesMenuOpen((open) => !open);
+                    setNotesMenuDeleteArmed(false);
+                  }}
                 >
-                  <FiFileText aria-hidden="true" /> Ouvrir le PDF
-                </a>
-              ) : null}
+                  <FiMoreHorizontal aria-hidden="true" /><span>Menu</span>
+                </button>
+                {notesMenuOpen ? (
+                  <div className="notes-menu" aria-label="Menu de la note">
+                    {currentCanvas.documentPath ? (
+                      <a
+                        className="notes-menu-canvas"
+                        href={`/read?path=${encodeURIComponent(currentCanvas.documentPath)}`}
+                      >
+                        <FiFileText aria-hidden="true" /> Ouvrir le PDF
+                      </a>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="notes-menu-item is-danger"
+                      onClick={() => {
+                        if (!notesMenuDeleteArmed) {
+                          setNotesMenuDeleteArmed(true);
+                          return;
+                        }
+                        setNotesMenuDeleteArmed(false);
+                        setNotesMenuOpen(false);
+                        void handleDelete(currentCanvas);
+                      }}
+                    >
+                      {notesMenuDeleteArmed ? (
+                        <><FiTrash2 aria-hidden="true" /> Confirmer la suppression ?</>
+                      ) : (
+                        <><FiTrash2 aria-hidden="true" /> Supprimer la note</>
+                      )}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
             </div>
             {importedCountForCurrent > 0 && !importBannerDismissed ? (
               <p className="notes-notice" role="status">

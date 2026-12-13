@@ -2357,12 +2357,15 @@ rect.reader-pdf-shape { fill: rgba(255, 205, 48, .17); }
 }
 .notes-title-input:hover, .notes-title-input:focus-visible { border-color: var(--line); background: var(--surface); outline: none; }
 .notes-save-status { color: var(--ink-soft); font-size: 0.7rem; font-weight: 650; white-space: nowrap; }
-.notes-doc-chip {
-  display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px;
-  border: 1px solid rgba(0, 122, 94, 0.3); border-radius: 999px; background: var(--green-pale);
-  color: var(--green-dark); font-size: 0.7rem; font-weight: 750;
-}
-.notes-doc-chip:hover { background: var(--green); color: white; }
+.notes-menu-wrap { position: relative; display: flex; margin-left: auto; }
+.notes-menu-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink-soft); font-size: 0.72rem; font-weight: 650; cursor: pointer; }
+.notes-menu-toggle:hover { background: var(--green-pale); color: var(--green-deep); }
+.notes-menu { position: absolute; top: calc(100% + 8px); right: 0; z-index: 60; display: flex; flex-direction: column; gap: 6px; min-width: 220px; padding: 8px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow-md); }
+.notes-menu-canvas { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 10px; border: 1px solid rgba(0, 122, 94, 0.35); background: var(--green-pale); color: var(--green-deep); font-size: 0.78rem; font-weight: 700; text-decoration: none; }
+.notes-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: 0; border-radius: 9px; background: transparent; color: var(--ink); font-size: 0.78rem; font-weight: 600; text-align: left; cursor: pointer; }
+.notes-menu-item:hover { background: var(--green-pale); }
+.notes-menu-item.is-danger { color: var(--red-dark); }
+.notes-menu-item.is-danger:hover { background: var(--red-pale); }
 .notes-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; color: var(--ink-soft); text-align: center; }
 .notes-notice {
   position: absolute; z-index: 40; top: 64px; left: 50%; transform: translateX(-50%);
