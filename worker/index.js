@@ -1,3 +1,4 @@
+import { handleAnnotationsRequest } from './annotations.js';
 import { handleAuthRequest } from './auth.js';
 import { handleFavoritesRequest } from './favorites.js';
 import { handleRecommendationsRequest } from './recommendations.js';
@@ -266,7 +267,8 @@ async function handleApiRequest(request, url, env, ctx) {
       if (url.pathname === '/api/annotations' || url.pathname.startsWith('/api/annotations/')) {
         const root = url.pathname === '/api/annotations';
         assertMethod(request, root ? ['GET', 'POST'] : ['PATCH', 'DELETE']);
-        return await proxyGoAuth(request, env);
+        const annotationsResponse = await handleAnnotationsRequest(request, env, url);
+        return annotationsResponse ?? (await proxyGoAuth(request, env));
       }
 
       if (url.pathname === '/api/recommendations' || url.pathname.startsWith('/api/recommendations/')) {

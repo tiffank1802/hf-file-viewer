@@ -57,9 +57,10 @@ one inserted user/profile/favorite/PDF annotation that was deleted again.
   2026-12-13). Legacy Appwrite accounts keep working through the Go
   proxy fallback while their session cookies are Appwrite-issued —
   currently blocked by the Appwrite project pause (see below).
-- Profiles, conversations, messages and annotations still live in the
-  Appwrite database `enise_docs`, accessed by the Go API, for legacy
-  accounts. D1-native profiles live in D1 `profiles`.
+- Profiles, conversations and messages still live in the Appwrite
+  database `enise_docs`, accessed by the Go API, for legacy accounts.
+  D1-native profiles and annotations live in D1 (`profiles`,
+  `annotations`, `pdf_annotations_v2`).
 - Favorites slice implemented in `worker/favorites.js`, wired in
   `worker/index.js`, same JSON contract as Go `/api/favorites*`, rows
   scoped by `user_id` in SQL. **Enabled 2026-12-13**
@@ -154,9 +155,17 @@ Migration semantics for pre-existing Appwrite users:
   conversations/messages/annotations) into D1.
 - Email verification/recovery still proxy to Go/Appwrite and are
   unavailable while paused; `password_resets` exists for the future
-  email provider. Reader annotations still go through Go/Appwrite —
-  a Worker annotations slice is the remaining step to fully remove
-  Appwrite.
+  email provider.
+- Reader annotations for D1 sessions are served by the Worker slice
+  (`worker/annotations.js`, deployed 2026-12-13, gated by the same
+  `USER_DB_AUTH_ENABLED` flag): every create/edit/delete from the
+  reader is written straight to D1 (`annotations` /
+  `pdf_annotations_v2`). Documented deviations vs Go: legacy creates
+  skip Docling artifact verification (bounds only, own private rows),
+  and `sha256:` PDF revisions are format-checked only (`etag-sha256:`
+  is verified via the Go pdf-revision endpoint). Legacy Appwrite
+  sessions still proxy to Go. Remaining Appwrite couplings: chat
+  history persistence (Go), email flows, and legacy data backfill.
 
 Rollback: unset `USER_DB_AUTH_ENABLED` (and favorites) in
 `wrangler.jsonc` vars and redeploy the Worker. D1-native sessions stop

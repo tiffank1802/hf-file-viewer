@@ -83,6 +83,14 @@
 				"limit": 10,
 				"period": 60
 			}
+		},
+		{
+			"name": "ANNOTATIONS_LIMITER",
+			"namespace_id": "2104",
+			"simple": {
+				"limit": 10,
+				"period": 60
+			}
 		}
 	]
 }
