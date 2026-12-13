@@ -85,6 +85,7 @@ function groupPopularity(rows, minReaders = 0) {
 class FakeD1Database {
   constructor() {
     this.rows = [];
+    this.features = [];
     this.counter = 0;
   }
 
@@ -95,6 +96,95 @@ class FakeD1Database {
   selectRows(sql, params) {
     const normalized = sql.toUpperCase();
     if (!normalized.startsWith('SELECT')) throw new Error(`Unexpected SELECT: ${sql}`);
+
+    // v1.5 CTR counts: dispatch before the generic branches below, on the
+    // distinctive RECO_IMPRESSION + GROUP BY reco_group shape.
+    if (normalized.includes('RECO_IMPRESSION') && normalized.includes('GROUP BY RECO_GROUP')) {
+      const [userId] = params;
+      const grouped = new Map();
+      for (const row of this.rows) {
+        if (row.user_id !== userId) continue;
+        if (!['reco_impression', 'reco_clicked'].includes(row.type)) continue;
+        if (!withinWindow(sql, row)) continue;
+        const current = grouped.get(row.reco_group) || {
+          reco_group: row.reco_group,
+          impressions: 0,
+          clicks: 0,
+        };
+        if (row.type === 'reco_impression') current.impressions += 1;
+        else current.clicks += 1;
+        grouped.set(row.reco_group, current);
+      }
+      return [...grouped.values()];
+    }
+
+    // v1.5 features: seed row by path_key, or the bounded corpus scan.
+    if (normalized.includes('FROM RECO_DOC_FEATURES')) {
+      if (normalized.includes('WHERE PATH_KEY=?')) {
+        const [pathKey] = params;
+        return this.features.filter((row) => row.path_key === pathKey).slice(0, 1);
+      }
+      return [...this.features]
+        .sort((a, b) => (a.path_key < b.path_key ? -1 : a.path_key > b.path_key ? 1 : 0))
+        .slice(0, 500);
+    }
+
+    // v1.5 co-occurrence self-join (e1 = the other reader's opens, e2 = the
+    // candidate they also opened). A reader counts for a candidate only when
+    // they opened at least one of the caller's own doc_open paths (within
+    // the window) other than the candidate itself.
+    if (normalized.includes('E2.USER_ID')) {
+      const [callerUserId] = params;
+      const minReaders = minReadersFromSql(sql);
+      const latestByKey = new Map();
+      for (const row of this.rows) {
+        if (row.user_id !== callerUserId || row.type !== 'doc_open' || !withinWindow(sql, row)) {
+          continue;
+        }
+        const current = latestByKey.get(row.path_key);
+        if (!current || row.created_at > current) latestByKey.set(row.path_key, row.created_at);
+      }
+      const callerKeys = new Set(
+        [...latestByKey.entries()]
+          .sort((a, b) => (a[1] < b[1] ? 1 : a[1] > b[1] ? -1 : 0))
+          .slice(0, 20)
+          .map(([key]) => key),
+      );
+      const keysByUser = new Map();
+      for (const row of this.rows) {
+        if (row.user_id === callerUserId || row.type !== 'doc_open') continue;
+        if (!withinWindow(sql, row)) continue;
+        if (!keysByUser.has(row.user_id)) keysByUser.set(row.user_id, new Set());
+        keysByUser.get(row.user_id).add(row.path_key);
+      }
+      const grouped = new Map();
+      for (const row of this.rows) {
+        if (row.type !== 'doc_open' || row.user_id === callerUserId) continue;
+        if (!withinWindow(sql, row)) continue;
+        const shared = [...(keysByUser.get(row.user_id) || [])].some(
+          (key) => callerKeys.has(key) && key !== row.path_key,
+        );
+        if (!shared) continue;
+        const key = `${row.path_key}\0${row.file_path}`;
+        const current = grouped.get(key) || {
+          path_key: row.path_key,
+          file_path: row.file_path,
+          readersSet: new Set(),
+          last_at: row.created_at,
+        };
+        current.readersSet.add(row.user_id);
+        if (row.created_at > current.last_at) current.last_at = row.created_at;
+        grouped.set(key, current);
+      }
+      return [...grouped.values()]
+        .map(({ readersSet, ...row }) => ({ ...row, readers: readersSet.size }))
+        .filter((row) => row.readers >= minReaders)
+        .sort((a, b) => {
+          if (a.readers !== b.readers) return b.readers - a.readers;
+          return a.last_at < b.last_at ? 1 : a.last_at > b.last_at ? -1 : 0;
+        })
+        .slice(0, 60);
+    }
 
     if (normalized.includes("TYPE IN ('DOC_OPEN','DOC_PROGRESS','FAVORITE_ADDED')")) {
       const [userId] = params;
@@ -363,6 +453,33 @@ async function seedOtherReaders(db, path, count, options = {}) {
   for (let index = 1; index <= count; index += 1) {
     await seedEvent(db, { userId: `reader-${index}`, path, ...options });
   }
+}
+
+function moduleKeyForPath(path) {
+  const segments = String(path || '')
+    .split('/')
+    .filter(Boolean);
+  return segments.length >= 3 ? segments.slice(0, 3).join('/') : '';
+}
+
+/** Seed a reco_doc_features row (terms may be a raw string for malformed-JSON cases). */
+async function seedFeature(db, { path, terms = {}, clusterId = '', moduleKey } = {}) {
+  const row = {
+    path_key: await favoritePathKey(path),
+    file_path: path,
+    terms_json: typeof terms === 'string' ? terms : JSON.stringify(terms),
+    cluster_id: clusterId,
+    module_key: moduleKey !== undefined ? moduleKey : moduleKeyForPath(path),
+    updated_at: new Date().toISOString(),
+  };
+  db.features.push(row);
+  return row;
+}
+
+async function getGroups(harness) {
+  const response = await call(harness, '/api/recommendations', { token: ALICE_TOKEN });
+  assert.equal(response.status, 200);
+  return (await response.json()).groups;
 }
 
 test('gate off or non-recommendations path returns null', async () => {
@@ -874,6 +991,163 @@ test('cross-user groups stay hidden below 5 other readers, then appear at 5', as
   assert.deepEqual(
     visible.groups[1].items.map((item) => item.path),
     [siblingPath],
+  );
+});
+
+test('content group: similar seed features, cosine threshold and cluster diversity', async () => {
+  const harness = createHarness();
+  const seedPath = 'GM/3A GM/S5/Transmission/cours-seed.pdf';
+  const bestPath = 'GC/3A GC/S5/Transmission/cours-a.pdf';
+  const sameClusterPath = 'GC/3A GC/S5/Transmission/cours-b.pdf';
+  const otherClusterPath = 'GC/3A GC/S5/Moteurs/cours-c.pdf';
+  const disjointPath = 'GC/3A GC/S5/Cuisine/recette.pdf';
+
+  await seedEvent(harness.db, { path: seedPath, daysAgo: 0 });
+  await seedFeature(harness.db, {
+    path: seedPath,
+    terms: { alpha: 1, beta: 1 },
+    clusterId: 'cluster-001',
+  });
+  // cos ~1 (cluster-001), cos ~0.998 (same cluster), cos ~0.707 (cluster-002),
+  // cos 0 (below the 0.15 threshold).
+  await seedFeature(harness.db, {
+    path: bestPath,
+    terms: { alpha: 1, beta: 1 },
+    clusterId: 'cluster-001',
+  });
+  await seedFeature(harness.db, {
+    path: sameClusterPath,
+    terms: { alpha: 1, beta: 1, gamma: 0.1 },
+    clusterId: 'cluster-001',
+  });
+  await seedFeature(harness.db, {
+    path: otherClusterPath,
+    terms: { alpha: 1 },
+    clusterId: 'cluster-002',
+  });
+  await seedFeature(harness.db, {
+    path: disjointPath,
+    terms: { omega: 1 },
+    clusterId: 'cluster-003',
+  });
+
+  const groups = await getGroups(harness);
+  assert.deepEqual(
+    groups.map((group) => group.id),
+    ['continue', 'content'],
+  );
+  const content = groups[1];
+  assert.equal(content.title, 'Contenu similaire');
+  // Diversity first pass: the cluster-002 doc is picked before the second
+  // cluster-001 doc even though the latter has the higher cosine; the
+  // cluster-001 repeat only fills in on the second pass (group < 5). The
+  // disjoint doc (cosine 0) never appears.
+  assert.deepEqual(
+    content.items.map((item) => item.path),
+    [bestPath, otherClusterPath, sameClusterPath],
+  );
+  assert.equal(content.items[0].group, 'content');
+  assert.equal(content.items[0].rank, 0);
+  assert.equal(content.items[0].reason, 'Similaire à cours-seed.pdf');
+});
+
+test('content group is absent when the seed has no feature row', async () => {
+  const harness = createHarness();
+  const seedPath = 'GM/3A GM/S5/Transmission/cours-seed.pdf';
+  const candidatePath = 'GC/3A GC/S5/Transmission/cours-a.pdf';
+
+  await seedEvent(harness.db, { path: seedPath, daysAgo: 0 });
+  // A perfectly similar candidate exists, but there is no feature row for
+  // the seed itself to compare against.
+  await seedFeature(harness.db, {
+    path: candidatePath,
+    terms: { alpha: 1, beta: 1 },
+    clusterId: 'cluster-001',
+  });
+
+  const groups = await getGroups(harness);
+  assert.deepEqual(
+    groups.map((group) => group.id),
+    ['continue'],
+  );
+});
+
+test('also-read group appears with 5 other readers sharing the caller doc_open, hidden at 4', async () => {
+  const harness = createHarness();
+  const ownPath = 'GM/3A GM/S5/ModuleA/cours-a.pdf';
+  const targetPath = 'GC/3A GC/S5/ModuleB/cours-b.pdf';
+
+  await seedEvent(harness.db, { path: ownPath, daysAgo: 0 });
+  for (let index = 1; index <= 4; index += 1) {
+    await seedEvent(harness.db, { userId: `reader-${index}`, path: ownPath, daysAgo: 1 });
+    await seedEvent(harness.db, { userId: `reader-${index}`, path: targetPath, daysAgo: 1 });
+  }
+
+  let groups = await getGroups(harness);
+  assert.deepEqual(
+    groups.map((group) => group.id),
+    ['continue'],
+  );
+
+  await seedEvent(harness.db, { userId: 'reader-5', path: ownPath, daysAgo: 1 });
+  await seedEvent(harness.db, { userId: 'reader-5', path: targetPath, daysAgo: 1 });
+
+  groups = await getGroups(harness);
+  assert.deepEqual(
+    groups.map((group) => group.id),
+    ['continue', 'also-read'],
+  );
+  const alsoRead = groups[1];
+  assert.equal(alsoRead.title, 'Également consulté');
+  assert.deepEqual(
+    alsoRead.items.map((item) => item.path),
+    [targetPath],
+  );
+  assert.equal(alsoRead.items[0].reason, 'Lu par les lecteurs de vos cours');
+  assert.equal(alsoRead.items[0].group, 'also-read');
+});
+
+test('CTR rule drops a group after 5 impressions and 0 clicks over 30 days', async () => {
+  const harness = createHarness();
+  const ownPath = 'GM/4A GM/S5/Methodes/cours-methodes.pdf';
+  const explorePath = 'GC/3A GC/S5/Beton/cours-beton.pdf';
+
+  await seedEvent(harness.db, { path: ownPath, daysAgo: 0 });
+  await seedOtherReaders(harness.db, explorePath, 5, { daysAgo: 1, promotion: '3A', filiere: 'GC' });
+
+  let groups = await getGroups(harness);
+  assert.deepEqual(
+    groups.map((group) => group.id),
+    ['continue', 'explore'],
+  );
+
+  for (let index = 0; index < 5; index += 1) {
+    await seedEvent(harness.db, {
+      type: 'reco_impression',
+      path: explorePath,
+      daysAgo: 0,
+      recoGroup: 'explore',
+      recoRank: index,
+    });
+  }
+  groups = await getGroups(harness);
+  assert.deepEqual(
+    groups.map((group) => group.id),
+    ['continue'],
+  );
+
+  // A single click in the window is enough to keep the group alive.
+  await seedEvent(harness.db, {
+    type: 'reco_clicked',
+    path: explorePath,
+    daysAgo: 0,
+    recoGroup: 'explore',
+    recoRank: 0,
+  });
+  groups = await getGroups(harness);
+  assert.deepEqual(
+    groups.map((group) => group.id),
+    ['continue', 'explore'],
   );
 });
 

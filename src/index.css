@@ -2118,3 +2118,33 @@ rect.reader-pdf-shape { fill: rgba(255, 205, 48, .17); }
   :root[data-theme="dark"] .mobile-bottom-nav { background: var(--glass); border-color: var(--line); }
   :root[data-theme="dark"] .mobile-bottom-nav button { color: var(--ink-faint); }
 }
+
+/* ——— H2 reader: résumé tab, structured block actions, same-module backlinks ———
+   Token-based only, so light/dark follow the resolved theme; no
+   backdrop-filter anywhere here (scrolling reader columns and the
+   structured paper stay glass-free, study §3.2). Block buttons sit inside
+   the structured paper, whose pinned light tokens keep them readable. */
+.reader-sidebar-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.summary-panel { display: grid; gap: 10px; padding: 4px 10px 24px; }
+.summary-panel > h2 { margin: 0 5px; color: var(--ink); font-size: .78rem; font-weight: 750; letter-spacing: 0; text-transform: none; overflow-wrap: anywhere; }
+.summary-coverage { margin: 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--green-pale); color: var(--ink-soft); font-size: .62rem; line-height: 1.5; }
+.summary-error { margin: 0; color: var(--ink-faint); font-size: .58rem; line-height: 1.45; overflow-wrap: anywhere; }
+.summary-facts { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
+.summary-facts > div { display: grid; gap: 1px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.summary-facts dt { color: var(--ink-faint); font-size: .52rem; font-weight: 750; letter-spacing: .05em; text-transform: uppercase; }
+.summary-facts dd { margin: 0; color: var(--ink); font-size: .72rem; font-weight: 750; }
+.summary-sections { padding: 0; }
+.summary-sections h3 { margin: 8px 5px; color: var(--ink-faint); font-size: .62rem; letter-spacing: .06em; text-transform: uppercase; }
+.summary-empty { margin: 0; padding: 10px; color: var(--ink-faint); font-size: .62rem; line-height: 1.5; }
+.summary-ask-button { width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--green-deep); color: var(--paper); font: inherit; font-size: .62rem; font-weight: 750; cursor: pointer; }
+.summary-ask-button:hover { filter: brightness(1.18); }
+.block-ask-button { display: inline-flex; align-items: center; gap: 5px; margin-top: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--green-pale); color: var(--green-deep); font-family: Inter, system-ui, sans-serif; font-size: .62rem; font-weight: 750; cursor: pointer; }
+.block-ask-button:hover { border-color: var(--green); }
+.sidebar-backlinks { display: grid; gap: 6px; padding: 0 10px 24px; }
+.sidebar-backlink { display: grid; gap: 2px; padding: 8px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink-soft); font-size: .62rem; line-height: 1.45; }
+.sidebar-backlink strong { color: var(--ink); overflow-wrap: anywhere; }
+.sidebar-backlink small { color: var(--ink-faint); }
+.sidebar-backlink:hover { background: var(--green-pale); }
+@media (max-width: 760px) {
+  .summary-ask-button, .block-ask-button { min-height: 44px; }
+}

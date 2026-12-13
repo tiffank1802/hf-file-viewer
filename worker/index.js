@@ -119,10 +119,14 @@ export default {
   // computed from events on demand, so purging only bounds history depth.
   async scheduled(event, env) {
     if (!env?.USER_DB) return;
-    const result = await env.USER_DB
-      .prepare("DELETE FROM reco_events WHERE created_at < datetime('now', '-180 days')")
-      .run();
-    console.log('reco retention purge: deleted', result?.meta?.changes ?? 0, 'events');
+    try {
+      const result = await env.USER_DB
+        .prepare("DELETE FROM reco_events WHERE created_at < datetime('now', '-180 days')")
+        .run();
+      console.log('reco retention purge: deleted', result?.meta?.changes ?? 0, 'events');
+    } catch (error) {
+      console.error('reco retention purge failed', error?.name);
+    }
   },
 
   async fetch(request, env, ctx) {

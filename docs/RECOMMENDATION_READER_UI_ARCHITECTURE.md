@@ -1,12 +1,18 @@
 # Recommendation, AlphaXiv-style reader, and Liquid Glass — architecture study
 
-**Status:** study (2026-12-13) with **H1 implemented the same day**:
-opt-in recommendation events + groups endpoint (`worker/recommendations.js`,
-migration `0002_reco.sql` applied remotely to an empty table, flag
-`USER_DB_RECO_ENABLED` **off**), home rail + reader emissions, light/dark/
-system theme with tokens and Liquid Glass guardrails. H2/H3 are not
-started. Hypotheses `[Hn]` are collected at the end; enabling any D1 flag
-remains governed by `docs/CLOUDFLARE_USER_DB.md`.
+**Status:** study (2026-12-13) with **H1 and H2 implemented the same day**
+(flags still **off**): opt-in recommendation events + groups endpoint
+(`worker/recommendations.js`, migrations `0002`–`0004` applied remotely
+to empty tables), home rail + reader emissions, light/dark/system theme
+with tokens and Liquid Glass guardrails; H2 adds the offline TF-IDF
+sidecar (`scripts/reco-features.mjs` → `reco_doc_features`), `content`
+and `also-read` groups (≥5-other-readers threshold preserved), CTR group
+suppression, the reader Summary tab (coverage-labeled, document-scope
+summary ask), figure/table explain actions in the structured view, and
+same-module sidebar backlinks. H3 (embeddings, threaded discussions,
+dark structured paper) is **not** started. Hypotheses `[Hn]` are
+collected at the end; enabling any D1 flag remains governed by
+`docs/CLOUDFLARE_USER_DB.md`.
 
 Sources grounded in the current code: `docs/ALPHAXIV_INTERACTIVE_READER_PLAN.md`
 (R0–R6 implemented), `docs/PARCOURS_LECTURE_ALPHAXIV.md`,

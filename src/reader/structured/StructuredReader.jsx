@@ -19,6 +19,7 @@ const StructuredReader = forwardRef(function StructuredReader({
   annotations = [],
   highlightBlockId = '',
   onVisibleBlock,
+  onAskAboutBlock,
 }, ref) {
   const [blocks, setBlocks] = useState([]);
   const [nextFrom, setNextFrom] = useState(0);
@@ -207,6 +208,7 @@ const StructuredReader = forwardRef(function StructuredReader({
             artifactId={artifactId}
             annotation={byBlock.get(block.id)}
             focused={highlightBlockId === block.id}
+            onAskAboutBlock={onAskAboutBlock}
           />
         ))}
         {blocks.length === 0 && <p className="structured-empty-document">Aucun bloc lisible n’a été extrait.</p>}

@@ -13,6 +13,7 @@ export default function BlockRenderer({
   artifactId,
   annotation,
   focused = false,
+  onAskAboutBlock,
 }) {
   const type = String(block?.type || 'text').toLowerCase();
   const color = annotation?.color || '';
@@ -33,21 +34,21 @@ export default function BlockRenderer({
       data-ordinal={Number(block.ordinal) || 0}
       tabIndex="-1"
     >
-      {renderBlockContent(type, block, sourcePath, artifactId)}
+      {renderBlockContent(type, block, sourcePath, artifactId, onAskAboutBlock)}
       {annotation && <span className="structured-annotation-mark" title="Passage annoté" aria-label="Passage annoté" />}
       {block.page > 0 && <small className="structured-page-ref">Page {block.page}</small>}
     </div>
   );
 }
 
-function renderBlockContent(type, block, sourcePath, artifactId) {
+function renderBlockContent(type, block, sourcePath, artifactId, onAskAboutBlock) {
   if (HEADING_TYPES.has(type)) {
     const level = Math.min(6, Math.max(1, Number(block.level) || (type === 'title' ? 1 : 2)));
     return createElement(`h${level}`, null, block.text || block.caption || 'Section');
   }
-  if (type === 'table') return <TableBlock block={block} />;
+  if (type === 'table') return <TableBlock block={block} onAskAboutBlock={onAskAboutBlock} />;
   if (PICTURE_TYPES.has(type)) {
-    return <FigureBlock block={block} sourcePath={sourcePath} artifactId={artifactId} />;
+    return <FigureBlock block={block} sourcePath={sourcePath} artifactId={artifactId} onAskAboutBlock={onAskAboutBlock} />;
   }
   if (FORMULA_TYPES.has(type)) {
     const formula = block.text || block.markdown || block.caption || 'Formule';
@@ -71,13 +72,18 @@ function renderBlockContent(type, block, sourcePath, artifactId) {
   return content ? <p>{content}</p> : <p className="structured-empty">Bloc documentaire sans représentation textuelle.</p>;
 }
 
-function TableBlock({ block }) {
+function TableBlock({ block, onAskAboutBlock }) {
   const table = parseMarkdownTable(block.markdown || block.text || '');
   if (table.rows.length === 0) {
     return (
       <figure className="structured-table-wrap">
         {block.caption && <figcaption>{block.caption}</figcaption>}
         <p>{block.text || 'Tableau sans contenu textuel exploitable.'}</p>
+        {onAskAboutBlock && (
+          <button type="button" className="block-ask-button" onClick={() => onAskAboutBlock(block, 'table')}>
+            Expliquer ce tableau
+          </button>
+        )}
       </figure>
     );
   }
@@ -96,11 +102,16 @@ function TableBlock({ block }) {
           </tbody>
         </table>
       </div>
+      {onAskAboutBlock && (
+        <button type="button" className="block-ask-button" onClick={() => onAskAboutBlock(block, 'table')}>
+          Expliquer ce tableau
+        </button>
+      )}
     </figure>
   );
 }
 
-function FigureBlock({ block, sourcePath, artifactId }) {
+function FigureBlock({ block, sourcePath, artifactId, onAskAboutBlock }) {
   const assetId = block.asset?.id;
   const caption = block.caption || block.asset?.caption || block.text;
   return (
@@ -118,6 +129,11 @@ function FigureBlock({ block, sourcePath, artifactId }) {
         <div className="structured-figure-missing">Illustration non exportée</div>
       )}
       {caption && <figcaption>{caption}</figcaption>}
+      {onAskAboutBlock && (
+        <button type="button" className="block-ask-button" onClick={() => onAskAboutBlock(block, 'figure')}>
+          Expliquer cette figure
+        </button>
+      )}
     </figure>
   );
 }

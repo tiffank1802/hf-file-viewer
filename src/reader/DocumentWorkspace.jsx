@@ -21,6 +21,7 @@ import PdfReader from './PdfReader';
 import ReaderAssistant from './ReaderAssistant';
 import ReaderHeader from './ReaderHeader';
 import ReaderSidebar from './ReaderSidebar';
+import { buildStructuredSelectionAnchor } from './selectionAnchor.js';
 import { emitReaderMetric, readerViewport } from './readerMetrics';
 import StructuredReader from './structured/StructuredReader';
 import { usePdfTextIndex } from './usePdfTextIndex';
@@ -312,6 +313,62 @@ export default function DocumentWorkspace({
     setAssistantOpen(true);
   }, [activeAnchor, session.staleRevision, sessionActions, mobile, setSidebarOpen, setAssistantOpen]);
 
+  // Document-scope summary: clearing the anchor first makes the queued ask
+  // carry a null anchor, which the assistant renders as a document question.
+  const askSummary = useCallback(() => {
+    sessionActions.clearAnchor();
+    setAssistantOpen(true);
+    if (mobile) setSidebarOpen(false);
+    sessionActions.ask({
+      intent: 'summary',
+      question: 'Résume ce document section par section : idées clés, définitions et prérequis, en citant tes sources.',
+      scope: 'document',
+    });
+  }, [mobile, sessionActions, setAssistantOpen, setSidebarOpen]);
+
+  // Whole-block ask for structured figures/tables. The anchor mirrors the
+  // shape buildStructuredSelectionAnchor produces for a DOM selection
+  // (selectionAnchor.js): { blockId, quote, prefix, suffix, start, end, page,
+  // rects: [] }, with the quote taken from the block caption (or its text /
+  // markdown) so it stays verbatim-verifiable against the block.
+  const onAskAboutBlock = useCallback((block, kind) => {
+    // A block ask is not a text selection: drop any stale selection toolbar
+    // positioning so it cannot reappear anchored to a previous passage.
+    setSelectionUi(null);
+    const blockId = String(block?.id || block?.blockId || '').trim();
+    const blockText = [block?.text, block?.markdown, block?.caption].filter(Boolean).join('\n');
+    const normalizedBlockText = blockText.replace(/\s+/g, ' ').trim();
+    const caption = String(block?.caption || '').replace(/\s+/g, ' ').trim();
+    const quoteSource = caption && normalizedBlockText.includes(caption) ? caption : normalizedBlockText;
+    const quote = Array.from(quoteSource).slice(0, 2000).join('').trim();
+    const anchor = blockId && Array.from(quote).length >= 2
+      ? buildStructuredSelectionAnchor({ quote, blockId, blockText, page: Number(block?.page) || 0 })
+      : null;
+    if (anchor) {
+      sessionActions.select(anchor);
+      sessionActions.ask({
+        intent: 'explain-block',
+        question: kind === 'figure'
+          ? 'Explique cette figure : ce qu’elle montre et son rôle dans le document.'
+          : 'Explique ce tableau : ce qu’il montre, ses colonnes et son rôle dans le document.',
+      });
+    } else {
+      // No verifiable quote in the block text (e.g. an asset-only figure):
+      // an empty-quote anchor is rejected server-side, so fall back to a
+      // document-scope ask that names the block kind generically.
+      sessionActions.clearAnchor();
+      sessionActions.ask({
+        intent: 'explain-block',
+        scope: 'document',
+        question: kind === 'figure'
+          ? 'Explique la figure de ce document : ce qu’elle montre et son rôle dans le document.'
+          : 'Explique le tableau de ce document : ce qu’il montre, ses colonnes et son rôle dans le document.',
+      });
+    }
+    if (mobile) setSidebarOpen(false);
+    setAssistantOpen(true);
+  }, [mobile, sessionActions, setAssistantOpen, setSidebarOpen, setSelectionUi]);
+
   const keepHighlight = useCallback(async () => {
     if (!activeAnchor || !ready) return;
     const saved = await annotations.create({ anchor: activeAnchor, kind: 'highlight', color: 'yellow' });
@@ -551,6 +608,11 @@ export default function DocumentWorkspace({
           onOpenAnnotation={openAnnotation}
           onOpenOutline={openOutlineItem}
           onExportAnnotations={pdfMode ? () => exportPDFAnnotations(annotations.items, documentFile.path, pdfRevision) : undefined}
+          title={readerMetadata?.title || documentFile.name}
+          readerMetadata={readerMetadata}
+          pageCount={pageCount}
+          onAskSummary={askSummary}
+          currentPath={documentFile.path}
         />
 
         <main
@@ -587,6 +649,7 @@ export default function DocumentWorkspace({
               annotations={activeAnnotations}
               highlightBlockId={structuredHighlightBlock}
               onVisibleBlock={onStructuredVisible}
+              onAskAboutBlock={onAskAboutBlock}
             />
           ) : !metadata && !metadataError ? (
             <div className="structured-reader-state"><span /><p>Vérification de l’artefact Docling…</p></div>
@@ -631,7 +694,7 @@ export default function DocumentWorkspace({
         <button type="button" aria-pressed={geometryMode === 'ink'} onClick={() => toggleGeometry('ink')}>Tracer</button>
         {geometryMode && <span role="status">Glissez sur une page · Échap pour annuler</span>}
       </div>}
-      {activeAnchor && (
+      {activeAnchor && selectionUi && (
         <div
           ref={selectionToolbarRef}
           className="reader-selection-toolbar"

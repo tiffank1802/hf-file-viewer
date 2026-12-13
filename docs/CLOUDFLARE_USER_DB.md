@@ -118,7 +118,12 @@ checklist below (including the M4 items) is completed.
 ## Recommendation events (same D1, separate flag)
 
 Migration `0002_reco.sql` (`reco_events`) was applied remotely to an
-empty table on 2026-12-13. The Worker slice lives in
+empty table on 2026-12-13, followed by `0003_reco_indexes.sql`
+(aggregate indexes) and `0004_reco_features.sql` (`reco_doc_features`,
+still empty until an operator runs the offline sidecar
+`node scripts/reco-features.mjs --manifest <docs.json> --sql-out
+features.sql` then loads it via `wrangler d1 execute enise-users
+--remote --file=features.sql`). The Worker slice lives in
 `worker/recommendations.js` (events POST, groups GET, own-events DELETE),
 gated by its own flag `USER_DB_RECO_ENABLED` — **not set** in
 `wrangler.jsonc`, independent of the favorites flag. Rate limiting uses

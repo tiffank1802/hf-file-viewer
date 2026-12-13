@@ -13,6 +13,10 @@ import { CHAT_SURFACE, streamStudyChat } from '../services/studyStream';
 import { emitReaderMetric } from './readerMetrics';
 import { newlyStreamedCitations } from './streamCitations';
 
+// Document-scope presets (summary tab, whole-block fallback) keep their
+// intent on submit instead of collapsing to the generic 'explain'.
+const DOCUMENT_PRESET_INTENTS = new Set(['summary', 'explain-block']);
+
 const ReaderAssistant = forwardRef(function ReaderAssistant({
   document,
   selection,
@@ -217,10 +221,17 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
 
   // A selection action is delivered as an event, not pulled through a timer.
   // The anchor survives sending because it stays the active session anchor.
+  // A document-scope request (e.g. summary) carries no anchor: the composer
+  // must not force the selection scope onto it.
   useEffect(() => {
     if (!askRequest) return;
-    setAttachedAnchor(askRequest.anchor);
-    setScopeChoice('selection');
+    if (askRequest.action?.scope === 'document') {
+      setAttachedAnchor(null);
+      setScopeChoice('document');
+    } else {
+      setAttachedAnchor(askRequest.anchor);
+      setScopeChoice('selection');
+    }
     setInput(askRequest.action?.question || '');
     setPresetIntent(askRequest.action?.intent || '');
     inputRef.current?.focus({ preventScroll: true });
@@ -232,6 +243,12 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
   }, [following, messages, open]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  const submitIntent = composerScope === 'selection'
+    ? presetIntent || 'explain-selection'
+    : composerScope === 'document' && DOCUMENT_PRESET_INTENTS.has(presetIntent)
+      ? presetIntent
+      : 'explain';
 
   return (
     <aside id="reader-assistant-panel" className="reader-assistant" hidden={!open} aria-label="Assistant du document">
@@ -321,7 +338,7 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
           className="reader-assistant-form"
           onSubmit={(event) => {
             event.preventDefault();
-            void ask(input, composerScope === 'selection' ? presetIntent || 'explain-selection' : 'explain',
+            void ask(input, submitIntent,
               composerScope === 'selection' ? anchorForComposer : undefined, composerScope === 'page' ? currentPage : undefined);
           }}
         >

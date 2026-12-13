@@ -35,7 +35,14 @@ const EVENT_TYPES = new Set([
 ]);
 const PROMOTIONS = new Set(['', '3A', '4A', '5A', 'Alumni', 'Staff']);
 const FILIERES = new Set(['', 'GM', 'GC', 'GP', 'Autre']);
-const RECO_GROUPS = new Set(['continue', 'same-module', 'cohort', 'explore']);
+const RECO_GROUPS = new Set([
+  'continue',
+  'same-module',
+  'content',
+  'cohort',
+  'also-read',
+  'explore',
+]);
 const CODE_RE = /^[A-Za-z0-9][A-Za-z0-9:._+-]*$/;
 
 /** Expected, safe-to-echo failures. Only instances cross to the client. */
@@ -73,6 +80,25 @@ const SQL_COHORT_POPULARITY =
   `SELECT path_key, file_path, COUNT(DISTINCT user_id) AS readers, MAX(created_at) AS last_at FROM reco_events WHERE type='doc_open' AND user_id<>? AND promotion=? AND filiere=? AND created_at >= date('now','-30 days') GROUP BY path_key, file_path HAVING readers >= ${MIN_OTHER_READERS} ORDER BY readers DESC, last_at DESC LIMIT 60`;
 const SQL_EXPLORE_POPULARITY =
   `SELECT path_key, file_path, COUNT(DISTINCT user_id) AS readers, MAX(created_at) AS last_at FROM reco_events WHERE type='doc_open' AND user_id<>? AND created_at >= date('now','-30 days') GROUP BY path_key, file_path HAVING readers >= ${MIN_OTHER_READERS} ORDER BY readers DESC, last_at DESC LIMIT 60`;
+// v1.5 content features (migration 0004, filled offline by
+// scripts/reco-features.mjs): corpus-derived rows, no user data. The seed
+// row is fetched by path_key; the corpus scan used for cosine scoring is
+// LIMIT-bounded and ordered by path_key for determinism.
+const SQL_FEATURES_BY_KEY =
+  'SELECT path_key, file_path, terms_json, cluster_id, module_key FROM reco_doc_features WHERE path_key=? LIMIT 1';
+const SQL_ALL_FEATURES =
+  'SELECT path_key, file_path, terms_json, cluster_id, module_key FROM reco_doc_features ORDER BY path_key ASC LIMIT 500';
+// v1.5 on-demand co-occurrence: other users (caller excluded) who opened one
+// of the caller's own doc_open paths in the last 90 days, and what else they
+// opened. The >=5 distinct-other-readers support threshold is the same
+// privacy floor as the other cross-user groups; no stored table is needed.
+// Caller side is capped to the latest 20 distinct opened path_keys so the
+// self-join cost stays bounded regardless of the caller's event volume.
+const SQL_ALSO_READ =
+  `SELECT e2.path_key, e2.file_path, COUNT(DISTINCT e2.user_id) AS readers, MAX(e2.created_at) AS last_at FROM reco_events e2 JOIN (SELECT path_key FROM reco_events WHERE user_id=? AND type='doc_open' AND created_at >= date('now','-90 days') GROUP BY path_key ORDER BY MAX(created_at) DESC LIMIT 20) e1 ON e2.path_key <> e1.path_key WHERE e2.type='doc_open' AND e2.user_id<>? AND e2.created_at >= date('now','-90 days') GROUP BY e2.path_key, e2.file_path HAVING readers >= ${MIN_OTHER_READERS} ORDER BY readers DESC, last_at DESC LIMIT 60`;
+// v1.5 CTR feedback counts (own events only, last 30 days), by group.
+const SQL_CTR_BY_GROUP =
+  "SELECT reco_group, SUM(CASE WHEN type='reco_impression' THEN 1 ELSE 0 END) AS impressions, SUM(CASE WHEN type='reco_clicked' THEN 1 ELSE 0 END) AS clicks FROM reco_events WHERE user_id=? AND type IN ('reco_impression','reco_clicked') AND created_at >= date('now','-30 days') GROUP BY reco_group";
 const SQL_DELETE_OWN_EVENTS = 'DELETE FROM reco_events WHERE user_id=?';
 
 /**
@@ -287,11 +313,13 @@ async function handleDeleteEvents(request, env, db, fetchImpl, pathname) {
 }
 
 /**
- * Builds the ranked groups from reco_events only. Aggregate queries are
- * intentionally cross-user but SELECT only path_key/file_path/counts (no
- * user ids, no actions). Diversity is simplified for the MVP: dedupe by
- * path_key across groups (in priority order) plus per-group caps of 5,
- * instead of full MMR.
+ * Builds the ranked groups from reco_events, plus the v1.5 corpus-derived
+ * reco_doc_features rows for the TF-IDF content group (no user data there).
+ * Aggregate queries are intentionally cross-user but SELECT only
+ * path_key/file_path/counts (no user ids, no actions). Diversity is
+ * simplified: dedupe by path_key across groups (in priority order
+ * continue, same-module, content, cohort, also-read, explore) plus
+ * per-group caps of 5, instead of full MMR.
  */
 async function handleGroups(request, env, db, fetchImpl, pathname) {
   const auth = await authenticate(request, env, fetchImpl, LIST_UNAUTHORIZED_MESSAGE, pathname);
@@ -334,6 +362,26 @@ async function handleGroups(request, env, db, fetchImpl, pathname) {
     }
   }
 
+  // v1.5 content group: TF-IDF cosine against the seed's feature row, only
+  // when that row exists (the features table is loaded offline; without the
+  // seed row there is nothing explainable to match on).
+  if (seed) {
+    const seedFeatureRows = await selectAll(db, SQL_FEATURES_BY_KEY, seed.pathKey);
+    const seedFeature = seedFeatureRows[0];
+    if (seedFeature) {
+      const featureRows = await selectAll(db, SQL_ALL_FEATURES);
+      const contentItems = buildContentItems(
+        seed,
+        parseTermsJson(seedFeature.terms_json),
+        featureRows,
+        seen,
+      );
+      if (contentItems.length) {
+        groups.push({ id: 'content', title: 'Contenu similaire', items: contentItems });
+      }
+    }
+  }
+
   const cohortRows = await selectAll(db, SQL_OWN_COHORT, auth.userId);
   const cohort = cohortRows[0];
   const promotion = asString(cohort?.promotion);
@@ -352,6 +400,21 @@ async function handleGroups(request, env, db, fetchImpl, pathname) {
     }
   }
 
+  // v1.5 also-read group: on-demand co-occurrence (see SQL_ALSO_READ). The
+  // caller id binds twice: own doc_open paths, then exclusion of the caller
+  // from the other readers.
+  const alsoReadRows = await selectAll(db, SQL_ALSO_READ, auth.userId, auth.userId);
+  const alsoReadItems = collectItems(
+    alsoReadRows,
+    'also-read',
+    'Lu par les lecteurs de vos cours',
+    seen,
+    5,
+  );
+  if (alsoReadItems.length) {
+    groups.push({ id: 'also-read', title: 'Également consulté', items: alsoReadItems });
+  }
+
   const exploreRows = await selectAll(db, SQL_EXPLORE_POPULARITY, auth.userId);
   const exploreItems = collectItems(
     exploreRows,
@@ -364,7 +427,24 @@ async function handleGroups(request, env, db, fetchImpl, pathname) {
     groups.push({ id: 'explore', title: 'À explorer', items: exploreItems });
   }
 
-  return jsonResponse({ ok: true, enabled: true, groups });
+  // v1.5 CTR rule: a non-continue group the caller has seen at least 5 times
+  // in the last 30 days without ever clicking is dropped from this response.
+  // Suppression happens after grouping/dedupe, so no backfill is attempted.
+  const ctrRows = await selectAll(db, SQL_CTR_BY_GROUP, auth.userId);
+  const suppressedGroups = new Set();
+  for (const row of ctrRows) {
+    const group = String(row?.reco_group || '');
+    const impressions = Number(row?.impressions) || 0;
+    const clicks = Number(row?.clicks) || 0;
+    if (group && group !== 'continue' && impressions >= 5 && clicks === 0) {
+      suppressedGroups.add(group);
+    }
+  }
+  const visibleGroups = suppressedGroups.size
+    ? groups.filter((group) => !suppressedGroups.has(group.id))
+    : groups;
+
+  return jsonResponse({ ok: true, enabled: true, groups: visibleGroups });
 }
 
 async function selectAll(db, sql, ...params) {
@@ -384,6 +464,111 @@ function collectItems(rows, group, reason, seen, limit) {
     items.push({ path, pathKey, title: baseName(path), reason, group, rank: items.length });
   }
   return items;
+}
+
+const CONTENT_MIN_COSINE = 0.15;
+const CONTENT_LIMIT = 5;
+
+/**
+ * Picks the content group from feature rows: cosine >= 0.15 against the
+ * seed terms, excluding the seed itself and already-seen path keys, sorted
+ * by descending cosine then ascending path_key. A first diverse pass skips
+ * candidates whose non-empty cluster_id was already picked; only if that
+ * leaves the group short (< 5) does a second pass allow cluster repeats.
+ * Picked keys join `seen` immediately so later groups dedupe against them.
+ */
+function buildContentItems(seed, seedTerms, rows, seen) {
+  const reason = `Similaire à ${baseName(seed.path)}`;
+  const candidates = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const path = String(row?.file_path ?? '');
+    const pathKey = String(row?.path_key ?? '');
+    if (!path || !pathKey || pathKey === seed.pathKey || seen.has(pathKey)) continue;
+    const cosine = cosineTerms(seedTerms, parseTermsJson(row?.terms_json));
+    if (!Number.isFinite(cosine) || cosine < CONTENT_MIN_COSINE) continue;
+    candidates.push({ path, pathKey, clusterId: String(row?.cluster_id || ''), cosine });
+  }
+  candidates.sort((a, b) => {
+    if (a.cosine !== b.cosine) return b.cosine - a.cosine;
+    return a.pathKey < b.pathKey ? -1 : a.pathKey > b.pathKey ? 1 : 0;
+  });
+
+  const items = [];
+  const pick = (candidate) => {
+    seen.add(candidate.pathKey);
+    items.push({
+      path: candidate.path,
+      pathKey: candidate.pathKey,
+      title: baseName(candidate.path),
+      reason,
+      group: 'content',
+      rank: items.length,
+    });
+  };
+
+  const pickedClusters = new Set();
+  const skipped = [];
+  for (const candidate of candidates) {
+    if (items.length >= CONTENT_LIMIT) break;
+    if (candidate.clusterId && pickedClusters.has(candidate.clusterId)) {
+      skipped.push(candidate);
+      continue;
+    }
+    if (candidate.clusterId) pickedClusters.add(candidate.clusterId);
+    pick(candidate);
+  }
+  if (items.length < CONTENT_LIMIT) {
+    for (const candidate of skipped) {
+      if (items.length >= CONTENT_LIMIT) break;
+      pick(candidate);
+    }
+  }
+  return items;
+}
+
+/** Parses a terms_json map; malformed JSON (or a non-object) counts as {}. */
+function parseTermsJson(raw) {
+  // Operator-generated rows are top-40 maps; cap defensively so a bloated
+  // or malformed row cannot turn every GET into unbounded parse/cosine work.
+  if (typeof raw !== 'string' || raw.length > 16384) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const terms = {};
+  for (const [term, weight] of Object.entries(parsed).slice(0, 64)) {
+    const value = Number(weight);
+    if (Number.isFinite(value)) terms[term] = value;
+  }
+  return terms;
+}
+
+/** Cosine over term -> weight maps; mirrors scripts/reco-features.mjs. */
+function cosineTerms(a, b) {
+  const termsA = a && typeof a === 'object' && !Array.isArray(a) ? a : {};
+  const termsB = b && typeof b === 'object' && !Array.isArray(b) ? b : {};
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (const [term, weightA] of Object.entries(termsA)) {
+    const wa = Number(weightA);
+    if (!Number.isFinite(wa)) continue;
+    normA += wa * wa;
+    const wb = Number(termsB[term]);
+    if (Object.prototype.hasOwnProperty.call(termsB, term) && Number.isFinite(wb)) {
+      dot += wa * wb;
+    }
+  }
+  for (const weightB of Object.values(termsB)) {
+    const wb = Number(weightB);
+    if (Number.isFinite(wb)) normB += wb * wb;
+  }
+  if (normA <= 0 || normB <= 0) return 0;
+  const cosine = dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  return Math.min(1, Math.max(-1, cosine));
 }
 
 /** Escape LIKE wildcards in a literal prefix (paired with ESCAPE '\'). */

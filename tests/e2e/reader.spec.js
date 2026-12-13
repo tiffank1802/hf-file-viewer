@@ -824,9 +824,12 @@ test('le texte saisi reste lisible sur les champs du lecteur en mode système so
   const pageNumber = page.getByRole('spinbutton', { name: 'Page', exact: true });
   await expect(pageNumber).toHaveValue('1');
   await pageNumber.focus();
-  await expect(pageNumber).toHaveCSS('background-color', 'rgb(252, 255, 253)');
-  await expect(pageNumber).toHaveCSS('color', 'rgb(25, 60, 50)');
-  await expect(pageNumber).toHaveCSS('color-scheme', /only light|light only/);
+  // Dark system mode now resolves the app dark theme (tokens): fields are
+  // dark surfaces with light text — still legible, no longer forced light.
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(pageNumber).toHaveCSS('background-color', 'rgb(20, 36, 29)');
+  await expect(pageNumber).toHaveCSS('color', 'rgb(233, 244, 238)');
+  await expect(pageNumber).toHaveCSS('color-scheme', /dark/);
   await expect(page.locator('.reader-page-number').first()).toHaveCSS('color', 'rgb(25, 60, 50)');
   const showAssistant = page.getByRole('button', { name: 'Afficher l’assistant' });
   if (testInfo.project.name === 'mobile-chromium') await showAssistant.click();
@@ -835,7 +838,7 @@ test('le texte saisi reste lisible sur les champs du lecteur en mode système so
   await question.fill('Question lisible');
   await expect(question).toBeFocused();
   await expect(question).toHaveValue('Question lisible');
-  await expect(question).toHaveCSS('background-color', 'rgb(252, 255, 253)');
-  await expect(question).toHaveCSS('color', 'rgb(25, 60, 50)');
-  await expect(question).toHaveCSS('color-scheme', /only light|light only/);
+  await expect(question).toHaveCSS('background-color', 'rgb(20, 36, 29)');
+  await expect(question).toHaveCSS('color', 'rgb(233, 244, 238)');
+  await expect(question).toHaveCSS('color-scheme', /dark/);
 });
