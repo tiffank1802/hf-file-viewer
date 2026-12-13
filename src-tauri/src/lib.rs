@@ -13,7 +13,7 @@ use tauri::ipc::Channel;
 use tauri::{Manager, State};
 use tokio::sync::watch;
 
-const DEFAULT_API_ORIGIN: &str = "https://enise-docs-api-mb66o5jbpa-ew.a.run.app";
+const DEFAULT_API_ORIGIN: &str = "https://enise-docs.tiffank1802.workers.dev";
 const SESSION_COOKIE_NAME: &str = "enise_session";
 const MAX_GATEWAY_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PENDING_STREAM_CANCELS: usize = 1024;

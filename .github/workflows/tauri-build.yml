@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       api_origin:
-        description: "Origine HTTPS publique de l'API (défaut : Cloud Run Go)"
+        description: "Origine HTTPS publique de l'API (défaut : Worker Cloudflare — auth D1)"
         required: false
-        default: 'https://enise-docs-api-mb66o5jbpa-ew.a.run.app'
+        default: 'https://enise-docs.tiffank1802.workers.dev'
       release_tag:
         description: 'Tag stable du brouillon existant à publier (ex. v1.0.1, facultatif)'
         required: false
@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  ENISE_API_ORIGIN: ${{ inputs.api_origin || 'https://enise-docs-api-mb66o5jbpa-ew.a.run.app' }}
+  ENISE_API_ORIGIN: ${{ inputs.api_origin || 'https://enise-docs.tiffank1802.workers.dev' }}
   VITE_API_ORIGIN: ${{ inputs.api_origin || '' }}
   VITE_ENISE_PREVIEW_TAG: ${{ github.event_name == 'push' && github.ref == 'refs/heads/arena/197b0080-hf-file-viewer' && contains(github.event.head_commit.message, '[publish-finder-test.5]') && 'v1.1.0-test.5' || '' }}
 

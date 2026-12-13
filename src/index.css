@@ -272,6 +272,8 @@
   .contribute-button:hover { transform: translateY(-2px); background: var(--green); box-shadow: 0 12px 24px rgba(0, 87, 69, 0.25); }
   .header-more-wrap { position: relative; display: inline-flex; flex: 0 0 auto; }
   .header-more-button { display: inline-flex; align-items: center; gap: 6px; height: 41px; padding: 0 12px; border: 1px solid rgba(18, 73, 56, 0.11); border-radius: 12px; background: rgba(255, 255, 255, 0.65); color: var(--ink-soft); font-size: 0.75rem; font-weight: 650; cursor: pointer; transition: border-color 160ms ease, background 160ms ease; }
+  .header-theme-toggle { display: inline-flex; align-items: center; justify-content: center; width: 41px; height: 41px; flex: 0 0 auto; border: 1px solid rgba(18, 73, 56, 0.11); border-radius: 12px; background: rgba(255, 255, 255, 0.65); color: var(--ink-soft); font-size: 1.05rem; cursor: pointer; transition: border-color 160ms ease, background 160ms ease; }
+  .header-theme-toggle:hover { border-color: rgba(0, 122, 94, 0.3); background: white; }
   .header-more-button:hover { border-color: rgba(0, 122, 94, 0.3); background: white; }
   .header-more-button svg { flex: 0 0 auto; font-size: 1.05rem; }
   .header-more-menu { position: absolute; top: calc(100% + 8px); right: 0; z-index: 60; display: grid; gap: 3px; min-width: 190px; padding: 8px; border: 1px solid rgba(255, 255, 255, 0.8); border-radius: 16px; background: rgba(255, 255, 255, 0.97); box-shadow: var(--shadow-md); backdrop-filter: blur(14px); }

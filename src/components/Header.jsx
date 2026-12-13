@@ -3,15 +3,45 @@ import {
   FiDownload,
   FiExternalLink,
   FiMenu,
+  FiMoon,
   FiMoreHorizontal,
   FiRefreshCw,
   FiSearch,
+  FiSun,
   FiUploadCloud,
   FiX,
 } from 'react-icons/fi';
 import { BUCKET_URL } from '../config';
+import { THEME_CHANGE_EVENT, applyTheme } from '../theme.js';
 import { isTauriRuntime } from '../utils/runtime';
 import UserChip from './UserChip';
+
+/**
+ * Always-visible light/dark toggle (guests included — the account menu
+ * also carries the full Clair/Sombre/Système choice when signed in).
+ */
+function ThemeToggleButton() {
+  const [resolvedTheme, setResolvedTheme] = useState(
+    () => (typeof document !== 'undefined' ? document.documentElement.dataset.theme || 'light' : 'light'),
+  );
+  useEffect(() => {
+    const onChange = () => setResolvedTheme(document.documentElement.dataset.theme || 'light');
+    window.addEventListener(THEME_CHANGE_EVENT, onChange);
+    return () => window.removeEventListener(THEME_CHANGE_EVENT, onChange);
+  }, []);
+  const isDark = resolvedTheme === 'dark';
+  return (
+    <button
+      type="button"
+      className="header-theme-toggle"
+      aria-label="Changer de thème"
+      title="Changer de thème"
+      onClick={() => applyTheme(isDark ? 'light' : 'dark')}
+    >
+      {isDark ? <FiSun aria-hidden="true" /> : <FiMoon aria-hidden="true" />}
+    </button>
+  );
+}
 
 export default function Header({
   navigate,
@@ -108,6 +138,7 @@ export default function Header({
             <span>Rechercher</span>
             <kbd>⌘ K</kbd>
           </button>
+          <ThemeToggleButton />
           <UserChip
             favoriteCount={favoriteCount}
             onOpenAuth={onOpenAuth}
