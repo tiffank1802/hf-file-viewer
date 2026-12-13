@@ -36,6 +36,8 @@
     --white: #fff;
     --line: rgba(29, 71, 58, 0.11);
     --glass: rgba(255, 255, 255, 0.76);
+    --surface: #ffffff;
+    --paper: #ffffff;
     --shadow-sm: 0 10px 30px rgba(17, 55, 44, 0.07);
     --shadow-md: 0 22px 60px rgba(17, 55, 44, 0.12);
     --shadow-lg: 0 35px 100px rgba(12, 48, 38, 0.18);
@@ -44,6 +46,21 @@
     --radius-lg: 28px;
     --container: 1320px;
   }
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --ink: #e9f4ee;
+    --ink-soft: #a9c2b5;
+    --ink-faint: #7d968a;
+    --green: #57c79d;
+    --green-dark: #8fe3c3;
+    --green-deep: #0e3b2d;
+    --green-pale: #173128;
+    --line: rgba(190, 230, 210, .16);
+    --glass: rgba(20, 36, 29, .78);
+    --surface: #14241d;
+  }
+  :root[data-theme="dark"] body { background: #0c1713; }
 
   body {
     background:
@@ -107,7 +124,7 @@
   main, .site-footer { position: relative; z-index: 1; }
 
   .page-aurora { position: absolute; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; }
-  .page-aurora span { position: absolute; border-radius: 999px; filter: blur(10px); opacity: 0.5; }
+  .page-aurora span { position: absolute; border-radius: 999px; filter: none; opacity: 0.5; }
   .aurora-green {
     width: 620px; height: 620px; top: 60px; right: -280px;
     background: radial-gradient(circle, rgba(59, 180, 135, 0.2), rgba(59, 180, 135, 0));
@@ -473,6 +490,24 @@
   /* Badge des dossiers repérés comme récents dans l’index du bucket. */
   .category-badge { position: absolute; right: 15px; top: 33px; padding: 3px 7px; border-radius: 8px; background: var(--red); color: white; font-size: 0.51rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; }
 
+  /* Recommendation rail (class hooks for the reco frontend; opaque cards, never glass) */
+  .recommendations-rail { width: min(calc(100% - 48px), var(--container)); margin-inline: auto; padding: 36px 0 0; }
+  .reco-group { display: flex; gap: 12px; margin-top: 22px; overflow-x: auto; padding-bottom: 8px; scroll-snap-type: x proximity; scrollbar-width: thin; }
+  .reco-group:first-of-type { margin-top: 0; }
+  .reco-group-title { margin-bottom: 12px; font-size: 1.05rem; letter-spacing: -0.02em; }
+  .reco-card {
+    display: flex; flex: 0 0 auto; min-width: 220px; max-width: 280px; flex-direction: column; gap: 6px;
+    padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-md);
+    background: var(--surface); color: var(--ink); text-align: left; cursor: pointer;
+    box-shadow: var(--shadow-sm); scroll-snap-align: start;
+  }
+  .reco-optout-toggle { padding: 8px 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink-soft); font-size: 0.78rem; font-weight: 650; cursor: pointer; }
+  .reco-optout-toggle[aria-pressed='true'] { color: var(--green-deep); border-color: rgba(0, 122, 94, 0.35); background: var(--green-pale); }
+  .reco-item-title { font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
+  .reco-item-reco, .reco-item-reason { color: var(--ink-soft); font-size: 0.68rem; line-height: 1.55; }
+  @media (max-width: 940px) { .recommendations-rail { width: min(calc(100% - 32px), var(--container)); } }
+  @media (max-width: 430px) { .recommendations-rail { width: min(calc(100% - 24px), var(--container)); } }
+
   /* Library shell */
   .library-section { padding: 64px 0 100px; scroll-margin-top: 96px; }
   .library-section::before { content: ''; position: absolute; z-index: -1; left: 50%; width: 100vw; height: 530px; margin-top: -64px; transform: translateX(-50%); background: linear-gradient(180deg, rgba(233, 243, 238, 0.55), rgba(245, 248, 245, 0)); }
@@ -806,6 +841,11 @@
   .user-menu-mail { padding: 4px 8px 8px; color: var(--ink-faint); font-size: 0.64rem; font-weight: 700; overflow-wrap: anywhere; }
   .user-menu button { display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 11px; background: transparent; color: var(--ink); font-size: 0.74rem; font-weight: 700; text-align: left; cursor: pointer; }
   .user-menu button:hover { background: var(--green-pale); color: var(--green-deep); }
+  .user-menu .user-menu-theme { margin-top: 3px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .user-menu .theme-segmented { display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: var(--green-pale); }
+  .user-menu .theme-segmented button.theme-segmented-btn { flex: 1 1 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 7px 6px; border-radius: 9px; background: transparent; color: var(--ink-soft); font-size: 0.66rem; font-weight: 750; cursor: pointer; }
+  .user-menu .theme-segmented button.theme-segmented-btn:hover { background: transparent; color: var(--green); }
+  .user-menu .theme-segmented button.theme-segmented-btn[aria-pressed="true"] { background: var(--surface); color: var(--green); box-shadow: var(--shadow-sm); }
   .favorites-alert { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; width: min(calc(100% - 32px), var(--container)); margin: 12px auto 0; padding: 10px 13px; border: 1px solid rgba(198, 60, 50, 0.35); border-radius: var(--radius-md); background: rgba(198, 60, 50, 0.07); color: var(--ink); font-size: 0.74rem; line-height: 1.5; }
   .favorites-alert p { margin: 0; }
   .favorites-alert strong { color: var(--red); }
@@ -1387,7 +1427,7 @@ body.reader-open { overflow: hidden; }
   .reader-highlight.annotation.color-green { background: rgba(22,128,72,.55); }
   .reader-highlight.annotation.color-blue { background: rgba(20,98,190,.5); }
   .reader-highlight.annotation.color-pink { background: rgba(180,40,105,.48); }
-  .reader-selection-toolbar, .reader-note-composer, .reader-assistant, .reader-sidebar { border-width: 2px; }
+  .reader-selection-toolbar, .reader-note-composer, .reader-assistant, .reader-sidebar, .glass-panel, .site-header.is-scrolled { border-width: 2px; }
 }
 
 @media (forced-colors: active) {
@@ -1861,16 +1901,17 @@ body.reader-open { overflow: hidden; }
 .reader-selection-card blockquote { display: block; max-height: min(14dvh, 96px); overflow: auto; overflow-wrap: anywhere; }
 .reader-assistant-compose { grid-row: 4; min-width: 0; }
 .reader-jump-latest { margin-left: 10px; }
-/* Give editable fields an opaque light surface, including in dark WebViews. */
+/* Fields inherit the resolved theme (light/dark) on an opaque token surface.
+   The PDF page itself stays --paper white in both themes (see guardrail below). */
 .reader-page-controls input,
 :is(.library-chat-form, .reader-assistant-form, .reader-note-composer, .reader-annotation-edit) textarea {
-  color-scheme: only light;
-  background-color: #fcfffd;
-  color: #193c32;
-  caret-color: #00694f;
+  color-scheme: inherit;
+  background-color: var(--surface);
+  color: var(--ink);
+  caret-color: var(--green);
 }
 :is(.library-chat-form, .reader-assistant-form, .reader-note-composer, .reader-annotation-edit) textarea::placeholder {
-  color: #536c61;
+  color: var(--ink-faint);
   opacity: 1;
 }
 .reader-page-controls input:focus,
@@ -1879,7 +1920,7 @@ body.reader-open { overflow: hidden; }
   outline: 2px solid #4e8e78;
   outline-offset: 1px;
 }
-.reader-assistant-form textarea:disabled { background-color: #ebf4ef; color: #536c61; cursor: not-allowed; }
+.reader-assistant-form textarea:disabled { background-color: var(--green-pale); color: var(--ink-faint); cursor: not-allowed; }
 .reader-assistant-form textarea { min-width: 0; }
 .reader-dock-tab, .reader-geometry-tools button { padding: 6px 9px; border: 1px solid var(--reader-edge); border-radius: 9px; background: rgba(255, 255, 255, .8); color: var(--green-deep); font: inherit; font-size: .62rem; font-weight: 750; cursor: pointer; }
 .reader-dock-tab:hover, .reader-geometry-tools button:hover, .reader-geometry-tools button[aria-pressed='true'] { background: #dcefe7; }
@@ -1922,3 +1963,158 @@ rect.reader-pdf-shape { fill: rgba(255, 205, 48, .17); }
 /* PDF sources opened from the library conversation keep the same light chrome. */
 .modal-backdrop.chat-pdf-backdrop { background: rgba(236, 247, 241, .52); backdrop-filter: blur(10px) saturate(135%); }
 .chat-pdf-backdrop .pdf-reader-modal-host { background: linear-gradient(150deg, #fbfdfc, #eef5f1); }
+
+/* ——— H1 theme + Liquid Glass guardrails (study §3) ———
+   Placed last on purpose: the reader glass rules above are unlayered, so these
+   guardrails and dark overrides must come after them to win the cascade at
+   equal specificity. Every dark rule is scoped to [data-theme="dark"], so
+   light mode is unchanged except the explicit guardrails in this block. */
+
+/* Reading surfaces never get glass (scrolling content + PDF fidelity). */
+.reader-document, .reader-pdf-page { backdrop-filter: none; -webkit-backdrop-filter: none; }
+/* The PDF page stays white paper in both themes — fidelity to the document. */
+.reader-pdf-page { background: var(--paper); }
+/* Long-list cards are opaque, never glass. */
+.category-card, .reco-card { backdrop-filter: none; -webkit-backdrop-filter: none; }
+
+/* Desktop reader columns are adjacent layout, not overlays: opaque, no blur.
+   The mobile overlay (<=760px) keeps its capped glass rule above. */
+@media (min-width: 761px) {
+  .reader-sidebar, .reader-assistant { background: var(--surface); backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :is(.glass-panel, .site-header.is-scrolled, .reader-sidebar, .reader-assistant, .reader-header::before, .reader-selection-toolbar) {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--surface);
+  }
+  /* The modal backdrop keeps its scrim; only the blur is removed. */
+  .modal-backdrop { backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
+
+/* Background half of the contrast extension (border-width lives in the
+   existing reader prefers-contrast block above, merged with the chrome). */
+@media (prefers-contrast: more) {
+  :is(.glass-panel, .reader-sidebar, .reader-assistant, .site-header.is-scrolled) { background: var(--surface); }
+  :root[data-theme="dark"] { --line: rgba(190, 230, 210, .45); --ink-soft: #cfe5d8; --ink-faint: #a9c2b5; }
+}
+
+@media (forced-colors: active) {
+  .glass-panel, .reader-sidebar, .reader-assistant { forced-color-adjust: auto; }
+}
+
+/* Reader in dark: chrome darkens, the PDF page and structured paper stay light. */
+:root[data-theme="dark"] .document-workspace {
+  --reader-glass: rgba(18, 32, 26, .88);
+  --reader-edge: rgba(190, 230, 210, .20);
+  background: #0c1713;
+}
+:root[data-theme="dark"] .document-workspace .reader-document { background: linear-gradient(150deg, #102019, #0c1713); }
+:root[data-theme="dark"] .document-workspace .reader-pdf-page { background: #ffffff; }
+:root[data-theme="dark"] .structured-reader { background: #0c1713; }
+/* Structured paper stays light in v1 (no contrast work on document text):
+   pin the light tokens inside the paper so dark-theme tokens stay readable. */
+:root[data-theme="dark"] .structured-document {
+  --ink: #14251f; --ink-soft: #5c6b65; --ink-faint: #84908b;
+  --green: #007a5e; --green-dark: #005745;
+  --green-deep: #073e34; --green-pale: #e7f3ee; --line: rgba(29, 71, 58, .11);
+  background: #ffffff; color: #24352f;
+}
+
+:root[data-theme="dark"] ::selection { background: rgba(87, 199, 157, .35); color: var(--ink); }
+:root[data-theme="dark"] :focus-visible { outline-color: rgba(87, 199, 157, .55); }
+
+/* Targeted dark overrides for hard-coded light surfaces (token-driven). */
+:root[data-theme="dark"] .glass-panel { border-color: var(--line); box-shadow: var(--shadow-sm); }
+:root[data-theme="dark"] .site-header.is-scrolled { background: var(--glass); border-color: var(--line); }
+:root[data-theme="dark"] .library-section::before { background: linear-gradient(180deg, rgba(87, 199, 157, .08), rgba(12, 23, 19, 0)); }
+:root[data-theme="dark"] .floating-tag { background: var(--glass); border-color: var(--line); }
+:root[data-theme="dark"] .skip-link { color: #0c1713; }
+
+:root[data-theme="dark"] :is(.category-green, .category-red, .category-yellow, .category-ink) { background: var(--surface); }
+:root[data-theme="dark"] .category-card { border-color: var(--line); color: var(--ink); }
+:root[data-theme="dark"] .category-card:hover { border-color: rgba(190, 230, 210, .35); }
+:root[data-theme="dark"] .category-index { color: var(--ink-faint); }
+:root[data-theme="dark"] .category-meta { border-top-color: var(--line); }
+:root[data-theme="dark"] .category-meta > span { background: var(--green-pale); }
+
+:root[data-theme="dark"] .sidebar-label { color: var(--ink-faint); }
+:root[data-theme="dark"] :is(.sidebar-links button, .sidebar-utility) { color: var(--ink-soft); }
+:root[data-theme="dark"] :is(.sidebar-links button, .sidebar-utility) > span { color: var(--ink-faint); }
+:root[data-theme="dark"] :is(.sidebar-links button, .sidebar-utility):hover { background: var(--green-pale); color: var(--green-dark); }
+:root[data-theme="dark"] .sidebar-links button.active { background: var(--green); color: #0c1713; }
+
+:root[data-theme="dark"] .user-menu { background: var(--surface); border-color: var(--line); }
+:root[data-theme="dark"] .user-menu button:hover { background: var(--green-pale); color: var(--green-dark); }
+:root[data-theme="dark"] .user-chip-avatar { background: var(--green); color: #0c1713; }
+
+:root[data-theme="dark"] .auth-card { background: var(--surface); border-color: var(--line); color: var(--ink); }
+:root[data-theme="dark"] .auth-close { background: rgba(190, 230, 210, .08); }
+:root[data-theme="dark"] .auth-tabs { background: rgba(190, 230, 210, .08); }
+:root[data-theme="dark"] .auth-tabs button.is-active { background: var(--surface); color: var(--green-dark); }
+:root[data-theme="dark"] .auth-submit { color: #0c1713; }
+:root[data-theme="dark"] .auth-ghost { color: var(--green-dark); }
+
+:root[data-theme="dark"] :is(.auth-field input, .auth-field select, .auth-field textarea, .reader-page-controls input, .reader-assistant-context select, .reader-annotation-edit select) {
+  background-color: var(--surface);
+  color: var(--ink);
+  border-color: var(--line);
+}
+:root[data-theme="dark"] .search-input-row input::placeholder { color: var(--ink-faint); }
+
+:root[data-theme="dark"] .search-palette { background: var(--surface); border-color: var(--line); }
+:root[data-theme="dark"] .search-result-icon { background: var(--green-pale); color: var(--ink-soft); }
+:root[data-theme="dark"] .search-input-row > button { background: var(--green-pale); color: var(--ink-soft); }
+:root[data-theme="dark"] .preview-modal { background: var(--surface); border-color: var(--line); }
+:root[data-theme="dark"] .preview-header { background: var(--surface); }
+:root[data-theme="dark"] .preview-body { background: #0c1713; }
+:root[data-theme="dark"] .preview-actions > button, :root[data-theme="dark"] .preview-actions > a { background: var(--surface); border-color: var(--line); }
+:root[data-theme="dark"] .preview-actions .preview-close { background: var(--green-pale); }
+:root[data-theme="dark"] .preview-footer { background: var(--surface); }
+:root[data-theme="dark"] .app-download-card { background: var(--surface); border-color: var(--line); }
+
+:root[data-theme="dark"] .library-chat-panel { background: var(--surface); border-color: var(--line); }
+:root[data-theme="dark"] .library-chat-head { background: var(--green-deep); }
+:root[data-theme="dark"] .library-chat-tabs button.active { background: var(--surface); color: var(--green-dark); }
+:root[data-theme="dark"] :is(.library-chat-scope button, .library-chat-session-bar button, .library-chat-new, .library-chat-empty button, .library-chat-jump, .library-chat-retry, .library-chat-suggestions button) { background: var(--surface); }
+:root[data-theme="dark"] .library-chat-bubble.assistant { background: var(--surface); }
+:root[data-theme="dark"] .library-chat-doc { background: var(--green-pale); }
+
+/* Reader chrome/message surfaces in dark (PDF page itself untouched). */
+:root[data-theme="dark"] .reader-route-loading { background: #0c1713; color: var(--green-dark); }
+:root[data-theme="dark"] .reader-sidebar-tabs { background: var(--green-pale); }
+:root[data-theme="dark"] .reader-sidebar-tabs > button.active { background: var(--surface); color: var(--green-dark); }
+:root[data-theme="dark"] .reader-page-controls > span { color: var(--ink-soft); }
+:root[data-theme="dark"] .reader-assistant-head > div, :root[data-theme="dark"] .reader-assistant-form button { background: var(--green-pale); color: var(--green-dark); }
+:root[data-theme="dark"] .reader-assistant-form { background: rgba(190, 230, 210, .07); }
+:root[data-theme="dark"] .reader-assistant-form textarea { border-color: var(--line); }
+:root[data-theme="dark"] .reader-selection-card > span { color: var(--green-dark); }
+:root[data-theme="dark"] .reader-message.user { background: var(--green-pale); border-color: var(--line); color: var(--ink); }
+:root[data-theme="dark"] .reader-message.assistant:not(.error) { background: var(--surface); border-color: var(--line); }
+:root[data-theme="dark"] .reader-annotation-item { background: var(--surface); }
+:root[data-theme="dark"] .reader-annotation-item.needs-review { background: var(--surface); }
+:root[data-theme="dark"] .reader-annotation-body { background: rgba(190, 230, 210, .07); }
+:root[data-theme="dark"] .reader-note-composer { background: var(--surface); border-color: var(--line); }
+:root[data-theme="dark"] .reader-note-composer blockquote { background: rgba(242, 196, 56, .12); color: var(--ink); }
+:root[data-theme="dark"] .reader-note-composer > footer button { background: var(--surface); }
+:root[data-theme="dark"] .reader-selection-toolbar button { color: var(--ink); }
+:root[data-theme="dark"] .reader-selection-toolbar button:hover { background: rgba(190, 230, 210, .14); color: var(--ink); }
+:root[data-theme="dark"] .reader-selection-toolbar button:disabled { color: var(--ink-faint); }
+:root[data-theme="dark"] .reader-dock-tab, :root[data-theme="dark"] .reader-geometry-tools button { background: var(--surface); color: var(--ink); }
+:root[data-theme="dark"] :is(.reader-dock-tab:hover, .reader-geometry-tools button:hover, .reader-geometry-tools button[aria-pressed="true"]) { background: var(--green-pale); }
+:root[data-theme="dark"] .reader-network-status { background: rgba(242, 196, 56, .15); color: #f2c438; border-color: rgba(242, 196, 56, .4); }
+:root[data-theme="dark"] .modal-backdrop.chat-pdf-backdrop { background: rgba(12, 23, 19, .6); }
+:root[data-theme="dark"] .chat-pdf-backdrop .pdf-reader-modal-host { background: linear-gradient(150deg, #102019, #0c1713); }
+
+@media (max-width: 940px) {
+  :root[data-theme="dark"] .desktop-nav { background: var(--surface); border-color: var(--line); }
+}
+@media (max-width: 760px) {
+  :root[data-theme="dark"] .reader-assistant { background: var(--reader-glass); }
+  :root[data-theme="dark"] .reader-center-controls { background: var(--surface); border-color: var(--line); }
+}
+@media (max-width: 700px) {
+  :root[data-theme="dark"] .mobile-bottom-nav { background: var(--glass); border-color: var(--line); }
+  :root[data-theme="dark"] .mobile-bottom-nav button { color: var(--ink-faint); }
+}

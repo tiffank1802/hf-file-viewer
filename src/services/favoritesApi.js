@@ -1,4 +1,5 @@
 import { apiCredentials, apiUrl } from '../utils/runtime.js';
+import { emitRecoEvent } from './recommendationsApi.js';
 
 async function request(path, { method = 'GET', body } = {}) {
   const response = await fetch(apiUrl(path), {
@@ -23,12 +24,16 @@ export function listFavorites() {
   return request('/api/favorites');
 }
 
-export function addFavorite(item) {
-  return request('/api/favorites', { method: 'POST', body: item });
+export async function addFavorite(item) {
+  const payload = await request('/api/favorites', { method: 'POST', body: item });
+  emitRecoEvent({ type: 'favorite_added', filePath: item?.path }, { authenticated: true });
+  return payload;
 }
 
-export function removeFavorite(item) {
-  return request('/api/favorites/remove', { method: 'POST', body: item });
+export async function removeFavorite(item) {
+  const payload = await request('/api/favorites/remove', { method: 'POST', body: item });
+  emitRecoEvent({ type: 'favorite_removed', filePath: item?.path }, { authenticated: true });
+  return payload;
 }
 
 export function setFavoriteNote(rowId, note) {

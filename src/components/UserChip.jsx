@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { FiChevronDown, FiHeart, FiLogOut, FiUser } from 'react-icons/fi';
+import { FiChevronDown, FiHeart, FiLogOut, FiMonitor, FiMoon, FiSun, FiUser } from 'react-icons/fi';
 import { useAuth } from '../hooks/useAuth.js';
+import { applyTheme, getStoredThemePreference } from '../theme.js';
+
+const THEME_OPTIONS = [
+  { value: 'light', label: 'Clair', Icon: FiSun },
+  { value: 'dark', label: 'Sombre', Icon: FiMoon },
+  { value: 'system', label: 'Système', Icon: FiMonitor },
+];
 
 function initialsOf(user) {
   const source = String(user?.name || user?.email || '?').trim();
@@ -12,7 +19,14 @@ function initialsOf(user) {
 export default function UserChip({ favoriteCount = 0, onOpenAuth, onOpenFavorites }) {
   const auth = useAuth();
   const [open, setOpen] = useState(false);
+  const [themePreference, setThemePreference] = useState(() => getStoredThemePreference() ?? 'system');
   const rootRef = useRef(null);
+
+  useEffect(() => {
+    const onThemeChange = () => setThemePreference(getStoredThemePreference() ?? 'system');
+    window.addEventListener('enise-theme-change', onThemeChange);
+    return () => window.removeEventListener('enise-theme-change', onThemeChange);
+  }, []);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -65,6 +79,21 @@ export default function UserChip({ favoriteCount = 0, onOpenAuth, onOpenFavorite
           <button type="button" role="menuitem" onClick={() => { setOpen(false); onOpenFavorites?.(); }}>
             <FiHeart aria-hidden="true" /> Mes favoris{favoriteCount ? ` (${favoriteCount})` : ''}
           </button>
+          <div className="user-menu-theme">
+            <div className="theme-segmented" role="group" aria-label="Thème">
+              {THEME_OPTIONS.map(({ value, label, Icon }) => (
+                <button
+                  key={value}
+                  type="button"
+                  className="theme-segmented-btn"
+                  aria-pressed={themePreference === value}
+                  onClick={() => { applyTheme(value); setThemePreference(value); }}
+                >
+                  <Icon aria-hidden="true" /> {label}
+                </button>
+              ))}
+            </div>
+          </div>
           <button type="button" role="menuitem" onClick={async () => { setOpen(false); await auth.signOut(); }}>
             <FiLogOut aria-hidden="true" /> Se déconnecter
           </button>

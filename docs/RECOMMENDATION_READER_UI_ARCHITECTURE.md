@@ -1,8 +1,12 @@
 # Recommendation, AlphaXiv-style reader, and Liquid Glass — architecture study
 
-**Status:** study only (2026-12-13). Nothing here is implemented except
-where explicitly noted as existing. Hypotheses that must be verified
-before implementation are marked `[Hn]` and collected at the end.
+**Status:** study (2026-12-13) with **H1 implemented the same day**:
+opt-in recommendation events + groups endpoint (`worker/recommendations.js`,
+migration `0002_reco.sql` applied remotely to an empty table, flag
+`USER_DB_RECO_ENABLED` **off**), home rail + reader emissions, light/dark/
+system theme with tokens and Liquid Glass guardrails. H2/H3 are not
+started. Hypotheses `[Hn]` are collected at the end; enabling any D1 flag
+remains governed by `docs/CLOUDFLARE_USER_DB.md`.
 
 Sources grounded in the current code: `docs/ALPHAXIV_INTERACTIVE_READER_PLAN.md`
 (R0–R6 implemented), `docs/PARCOURS_LECTURE_ALPHAXIV.md`,

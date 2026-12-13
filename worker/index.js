@@ -1,4 +1,5 @@
 import { handleFavoritesRequest } from './favorites.js';
+import { handleRecommendationsRequest } from './recommendations.js';
 
 const HF_ORIGIN = 'https://huggingface.co';
 const DEFAULT_BUCKET_ID = 'ktongue/ENISE-SITE';
@@ -113,6 +114,17 @@ function withCorsHeaders(response, allowedOrigin) {
 }
 
 export default {
+  // Daily retention purge (wrangler.jsonc triggers.crons): raw
+  // recommendation events older than 180 days are deleted. Aggregates are
+  // computed from events on demand, so purging only bounds history depth.
+  async scheduled(event, env) {
+    if (!env?.USER_DB) return;
+    const result = await env.USER_DB
+      .prepare("DELETE FROM reco_events WHERE created_at < datetime('now', '-180 days')")
+      .run();
+    console.log('reco retention purge: deleted', result?.meta?.changes ?? 0, 'events');
+  },
+
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
@@ -240,6 +252,12 @@ async function handleApiRequest(request, url, env, ctx) {
         const root = url.pathname === '/api/annotations';
         assertMethod(request, root ? ['GET', 'POST'] : ['PATCH', 'DELETE']);
         return await proxyGoAuth(request, env);
+      }
+
+      if (url.pathname === '/api/recommendations' || url.pathname.startsWith('/api/recommendations/')) {
+        assertMethod(request, url.pathname === '/api/recommendations' ? ['GET'] : ['POST', 'DELETE']);
+        const recommendationsResponse = await handleRecommendationsRequest(request, env);
+        return recommendationsResponse ?? (await proxyGoAuth(request, env));
       }
 
       if (url.pathname === '/api/favorites' || url.pathname.startsWith('/api/favorites/')) {

@@ -13,6 +13,7 @@ import {
   FiX,
 } from 'react-icons/fi';
 import { hashPDFBytes, pdfReaderUrl } from '../services/reader';
+import { emitRecoEvent } from '../services/recommendationsApi';
 import { normalizeBucketItem } from '../utils/files';
 import { exportPDFAnnotations, geometryLabel } from './pdfGeometry';
 import AnnotationComposer from './AnnotationComposer';
@@ -64,6 +65,8 @@ export default function DocumentWorkspace({
   const pdfRef = useRef(null);
   const structuredRef = useRef(null);
   const selectionToolbarRef = useRef(null);
+  const recoOpenedPathRef = useRef('');
+  const recoProgressRef = useRef({ path: '', at: 0 });
   const [sourceRevisionHint, setSourceRevisionHint] = useState('');
   const source = useReaderSource({
     sourcePath: documentFile.path,
@@ -165,6 +168,28 @@ export default function DocumentWorkspace({
     emitReaderMetric('open', { kind: documentFile.kind, viewport: readerViewport() });
     return () => document.body.classList.remove('reader-open');
   }, [documentFile.kind]);
+
+  // Recommendation signals: bounded metadata only, never document content.
+  useEffect(() => {
+    if (!documentFile.path || recoOpenedPathRef.current === documentFile.path) return;
+    recoOpenedPathRef.current = documentFile.path;
+    emitRecoEvent({ type: 'doc_open', filePath: documentFile.path, kind: documentFile.kind }, { authenticated });
+  }, [documentFile.path, documentFile.kind, authenticated]);
+
+  useEffect(() => {
+    const path = documentFile.path;
+    const page = session.activePage;
+    if (!path || !page) return;
+    const now = Date.now();
+    if (recoProgressRef.current.path === path && now - recoProgressRef.current.at < 30_000) return;
+    recoProgressRef.current = { path, at: now };
+    let bucket = '';
+    if (pageCount > 0) {
+      const ratio = Math.min(1, Math.max(0, page / pageCount));
+      bucket = ratio < 0.25 ? '0-0.25' : ratio < 0.5 ? '0.25-0.5' : ratio < 0.75 ? '0.5-0.75' : '0.75-1';
+    }
+    emitRecoEvent({ type: 'doc_progress', filePath: path, page, bucket }, { authenticated });
+  }, [documentFile.path, session.activePage, pageCount, authenticated]);
 
   useEffect(() => {
     const query = window.matchMedia?.('(max-width: 760px)');
@@ -292,13 +317,14 @@ export default function DocumentWorkspace({
     const saved = await annotations.create({ anchor: activeAnchor, kind: 'highlight', color: 'yellow' });
     if (!saved) return;
     emitReaderMetric('annotation', { action: 'highlight', outcome: 'saved' });
+    emitRecoEvent({ type: 'annotation_created', filePath: documentFile.path, action: 'highlight' }, { authenticated });
     sessionActions.clearAnchor();
     setSelectionUi(null);
     window.getSelection()?.removeAllRanges();
     if (mobile) setAssistantOpen(false);
     setSidebarOpen(true);
     setSidebarTab('annotations');
-  }, [annotations, mobile, ready, activeAnchor, sessionActions, setSelectionUi, setAssistantOpen, setSidebarOpen, setSidebarTab]);
+  }, [annotations, mobile, ready, activeAnchor, sessionActions, setSelectionUi, setAssistantOpen, setSidebarOpen, setSidebarTab, documentFile.path, authenticated]);
 
   const startNote = useCallback(() => {
     if (!activeAnchor || !ready) return;
@@ -316,6 +342,7 @@ export default function DocumentWorkspace({
     });
     if (!saved) return;
     emitReaderMetric('annotation', { action: 'note', outcome: 'saved' });
+    emitRecoEvent({ type: 'annotation_created', filePath: documentFile.path, action: body ? 'note' : 'highlight' }, { authenticated });
     sessionActions.clearAnchor();
     setSelectionUi(null);
     setNoteSelection(null);
@@ -323,7 +350,7 @@ export default function DocumentWorkspace({
     if (mobile) setAssistantOpen(false);
     setSidebarOpen(true);
     setSidebarTab('annotations');
-  }, [annotations, mobile, noteSelection, sessionActions, setSelectionUi, setNoteSelection, setAssistantOpen, setSidebarOpen, setSidebarTab]);
+  }, [annotations, mobile, noteSelection, sessionActions, setSelectionUi, setNoteSelection, setAssistantOpen, setSidebarOpen, setSidebarTab, documentFile.path, authenticated]);
 
   const openAnnotation = useCallback((annotation) => {
     if (annotation?.status !== 'active' || (pdfMode && (
@@ -368,6 +395,7 @@ export default function DocumentWorkspace({
     const targetPage = Number(citation?.page) || 0;
     const blockId = citation?.blockIds?.[0] || '';
     if (!targetPage && !blockId) return;
+    emitRecoEvent({ type: 'citation_opened', filePath: documentFile.path, page: targetPage }, { authenticated });
     if (targetPage > 0) sessionActions.setPage(targetPage);
     if (viewMode === 'structured') void structuredRef.current?.scrollToBlock(blockId);
     else {
@@ -386,7 +414,7 @@ export default function DocumentWorkspace({
           navigationId: Symbol(),
           sourceRevision: citation?.sourceRevision,
         });
-  }, [pdfMode, pdfRevision, viewMode, mobile, sessionActions, setSelectionError, setAssistantOpen, documentFile.path]);
+  }, [pdfMode, pdfRevision, viewMode, mobile, sessionActions, setSelectionError, setAssistantOpen, documentFile.path, authenticated]);
 
   // A citation surfaced during generation is a live preview: it updates the
   // session highlight but never scrolls or changes the explicit page target.

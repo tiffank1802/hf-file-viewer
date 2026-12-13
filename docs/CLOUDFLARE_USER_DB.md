@@ -115,6 +115,29 @@ checklist below (including the M4 items) is completed.
 - Profiles, conversations, messages and annotations still run on
   Appwrite/Go; only favorites have a Worker/D1 slice.
 
+## Recommendation events (same D1, separate flag)
+
+Migration `0002_reco.sql` (`reco_events`) was applied remotely to an
+empty table on 2026-12-13. The Worker slice lives in
+`worker/recommendations.js` (events POST, groups GET, own-events DELETE),
+gated by its own flag `USER_DB_RECO_ENABLED` — **not set** in
+`wrangler.jsonc`, independent of the favorites flag. Rate limiting uses
+the `RECO_EVENT_LIMITER` binding (60/min, namespace `2102`), fail-closed
+on writes. The home rail and reader emissions stay invisible/no-op while
+the flag is off (the Worker falls back to the Go proxy, which 404s, and
+the frontend hides the rail). Cross-user groups (same-module/cohort/
+explore) only surface a path once **≥5 distinct other users** opened it
+(minimum-support threshold against tiny-cohort inference), aggregate
+queries are backed by `0003_reco_indexes.sql`, raw events are purged
+after 180 days by the daily cron `scheduled` handler (03:00 UTC), and
+rail opt-out fires the DELETE purge for the caller's own events.
+Cohort (`promotion`/`filiere`) is currently client-supplied (enum-checked
+only) — accepted for MVP **with** the threshold above; server-derived
+cohorts remain a pre-enable item. Enabling recommendations follows its
+own checklist (dashboard flag check, cohort-disclosure assessment,
+tiny-cohort live smoke) — see
+`docs/RECOMMENDATION_READER_UI_ARCHITECTURE.md` §1.
+
 ## Commands
 
 ```bash
@@ -127,9 +150,9 @@ npx wrangler d1 execute enise-users --remote --command "SELECT ..."
 
 1. Backfill `users` from Appwrite Auth (`id`, `email`, `name`,
    `email_verified`), keeping Appwrite user IDs as `users.id`.
-2. Decide where D1 is read from: the Worker (new `/api/*` routes in
-   `worker/index.js`) or the Go API. D1 bindings are only available inside
-   Workers, so the Go backend cannot use `env.USER_DB` directly.
+2. D1 is read from the Worker only (bindings are Worker-only; the Go
+   backend cannot use `env.USER_DB` directly). Favorites and
+   recommendation events already follow this pattern.
 3. Migrate data table by table (profiles, favorites, conversations,
    messages, annotations), verify with two accounts, then switch reads and
    writes before decommissioning the Appwrite tables.

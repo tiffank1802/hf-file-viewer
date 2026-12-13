@@ -9,6 +9,7 @@ import Header from './components/Header';
 import Hero from './components/Hero';
 import LibraryChat from './components/LibraryChat';
 import PreviewModal from './components/PreviewModal';
+import RecommendationsRail from './components/RecommendationsRail';
 import { canOpenStructuredReader, readerFileFromRoute } from './reader/route';
 import SearchPalette from './components/SearchPalette';
 import SideNav from './components/SideNav';
@@ -98,6 +99,14 @@ export default function App() {
     setSelectedFile(null);
     setReaderFile(item);
   }, []);
+  // Recommendations rail opener: the reader when the file is eligible
+  // (Explorer's onReadFile), otherwise the preview (Explorer's onOpenFile).
+  const openRecoItem = useCallback(({ path } = {}) => {
+    const item = normalizeBucketItem({ path, type: 'file' });
+    if (!item.path) return;
+    if (canOpenStructuredReader(item.path)) openReader(item);
+    else openFile(item);
+  }, [openFile, openReader]);
   const closeReader = useCallback(() => {
     setReaderFile(null);
     if (readerOpenedHere.current) {
@@ -239,6 +248,7 @@ export default function App() {
               catalog={catalog}
               spaceCount={home.spaces.length}
             />
+            <RecommendationsRail onOpenItem={openRecoItem} />
             <CategoryGrid
               navigate={library.navigate}
               prefetch={library.prefetch}
