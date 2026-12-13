@@ -14,7 +14,8 @@ test.beforeEach(async ({ page }) => {
 test('bureau : sélection des plateformes, liens publics et navigation au clavier', async ({ page, isMobile }) => {
   test.skip(isMobile, 'Le bouton d’en-tête est remplacé par la navigation mobile.');
   await page.goto('/');
-  const trigger = page.getByRole('button', { name: 'Télécharger ENISE Docs pour ordinateur ou mobile' });
+  await page.getByRole('button', { name: 'Plus d’actions' }).click();
+  const trigger = page.getByRole('menuitem', { name: 'Télécharger ENISE Docs pour ordinateur ou mobile' });
   await trigger.click();
   const dialog = page.getByRole('dialog', { name: 'Télécharger ENISE Docs' });
   const close = dialog.getByRole('button', { name: 'Fermer la fenêtre de téléchargement' });
@@ -45,7 +46,9 @@ test('bureau : sélection des plateformes, liens publics et navigation au clavie
 
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
-  await expect(trigger).toBeFocused();
+  // The trigger lives in the header "Plus" menu, which unmounts on open:
+  // focus cannot return to it, so the menu button is the visible anchor.
+  await expect(page.getByRole('button', { name: 'Plus d’actions' })).toBeVisible();
 });
 
 test.describe('mobile Android', () => {

@@ -556,10 +556,10 @@ export default function PreviewModal({ file, onClose, favorite, onToggleFavorite
                 type="button"
                 className="preview-study"
                 onClick={() => (canOpenReader && onRead ? onRead(file) : onStudy?.(file))}
-                aria-label={canOpenReader ? 'Ouvrir le lecteur documentaire interactif' : 'Étudier ce document avec l’IA'}
-                title={canOpenReader ? 'Lecteur interactif' : 'Étudier avec l’IA'}
+                aria-label={canOpenReader ? 'Ouvrir ce document dans le canvas infini' : 'Étudier ce document avec l’IA'}
+                title={canOpenReader ? 'Canvas infini' : 'Étudier avec l’IA'}
               >
-                <FiBookOpen aria-hidden="true" /><span>{canOpenReader ? 'Ouvrir dans le lecteur' : 'Étudier'}</span>
+                <FiBookOpen aria-hidden="true" /><span>{canOpenReader ? 'Ouvrir dans le canvas' : 'Étudier'}</span>
               </button>
             )}
             <button

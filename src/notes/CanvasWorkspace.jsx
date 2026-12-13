@@ -159,7 +159,7 @@ function PdfPageImage({ element, style, loadPdfPageImage, viewportRef }) {
 }
 
 export default function CanvasWorkspace({
-  canvas, onChange, onNotice, readOnly = false, loadPdfPageImage,
+  canvas, onChange, onNotice, readOnly = false, loadPdfPageImage, initialPdfPageIndex = 0,
 }) {
   const viewportRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -302,6 +302,18 @@ export default function CanvasWorkspace({
     });
     if (nextPan) applyView(nextPan, zoomRef.current);
   }, [applyView, pdfPages]);
+
+  // Deep-link ?page=N: center that page once the layout exists (once per
+  // canvas+page target; later pan/zoom stays user-controlled).
+  const initialPageAppliedRef = useRef(null);
+  useEffect(() => {
+    const target = Math.round(initialPdfPageIndex) - 1;
+    if (!(target > 0) || !pdfPages.length) return;
+    const key = `${canvasId}:${target}`;
+    if (initialPageAppliedRef.current === key) return;
+    initialPageAppliedRef.current = key;
+    goToPdfPage(target);
+  }, [canvasId, goToPdfPage, initialPdfPageIndex, pdfPages.length]);
 
   // Plain wheel pans the world (this is how PDF pages scroll by);
   // Ctrl/Cmd+wheel (incl. trackpad pinch) zooms to the cursor.

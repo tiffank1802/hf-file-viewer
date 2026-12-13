@@ -304,11 +304,14 @@ test('Go + PDF.js sur mobile émulé : note persistée et assistant sur la séle
     await expect(page.locator('.reader-message.assistant').last()).toContainText('La vitesse intervient au carré');
     await expect(page.getByText('Demande annulée.', { exact: true })).toHaveCount(0);
     expect(stack.state.prompts).toHaveLength(1);
+    await page.getByRole('button', { name: 'Menu du lecteur' }).click();
     await page.getByRole('button', { name: 'Masquer l’assistant' }).click();
     expect(await reading()).toEqual(before);
+    await page.getByRole('button', { name: 'Menu du lecteur' }).click();
     await page.getByRole('button', { name: 'Afficher l’assistant' }).click();
     await expect(page.locator('.reader-message.assistant').last()).toContainText('La vitesse intervient au carré');
     await page.reload();
+    await page.getByRole('button', { name: 'Menu du lecteur' }).click();
     await page.getByRole('button', { name: 'Afficher le plan et les notes' }).click();
     await openNotes(page);
     await expect(page.getByText('Note privée sur téléphone.', { exact: true })).toBeVisible();

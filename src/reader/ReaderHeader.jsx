@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   FiAlertCircle,
   FiBookOpen,
@@ -5,16 +6,21 @@ import {
   FiChevronLeft,
   FiClock,
   FiColumns,
-  FiEdit3,
   FiFileText,
+  FiGrid,
   FiLoader,
   FiMinus,
+  FiMoreHorizontal,
   FiPlus,
   FiSidebar,
   FiX,
 } from 'react-icons/fi';
 
-/** Reader top bar: document title, mode/page/zoom controls and panel toggles. */
+/**
+ * Reader top bar: back button, document title, and one dropdown grouping
+ * every other control (infinite-canvas link first, then save status,
+ * page/zoom, mode switch, panel toggles and close).
+ */
 export default function ReaderHeader({
   title,
   path,
@@ -35,6 +41,30 @@ export default function ReaderHeader({
   onAnnotate,
   saveStatus = null,
 }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuWrapRef = useRef(null);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onPointerDown = (event) => {
+      if (!menuWrapRef.current?.contains(event.target)) setMenuOpen(false);
+    };
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape') return;
+      // Capture phase + stopPropagation: closing the menu must not fall
+      // through to the workspace Escape handler (which closes the reader).
+      event.preventDefault();
+      event.stopPropagation();
+      setMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [menuOpen]);
+
   // Idle (or absent) renders nothing: the pill only appears once the user
   // has modified something, so saving stays visible without permanent noise.
   const showSaveStatus = Boolean(saveStatus?.label && saveStatus.kind && saveStatus.kind !== 'idle');
@@ -46,6 +76,9 @@ export default function ReaderHeader({
   } else if (saveStatus?.kind === 'error') {
     saveStatusIcon = <FiAlertCircle aria-hidden="true" />;
   }
+
+  const closeMenu = () => setMenuOpen(false);
+
   return (
     <header className="reader-header">
       <button type="button" onClick={onClose} aria-label="Revenir à la bibliothèque"><FiChevronLeft aria-hidden="true" /></button>
@@ -53,65 +86,99 @@ export default function ReaderHeader({
         <FiBookOpen aria-hidden="true" />
         <span><strong>{title}</strong><small>{path}</small></span>
       </div>
-      <div className="reader-center-controls">
-        {pdfAvailable && structuredReady && (
-          <div className="reader-mode-switch" role="group" aria-label="Mode de lecture">
-            <button type="button" aria-pressed={pdfView} className={pdfView ? 'active' : ''} onClick={() => onSelectViewMode('pdf')}><FiBookOpen aria-hidden="true" /> PDF</button>
-            <button type="button" aria-pressed={!pdfView} className={!pdfView ? 'active' : ''} onClick={() => onSelectViewMode('structured')}><FiFileText aria-hidden="true" /> Structuré</button>
-          </div>
-        )}
-        {pdfView ? (
-          <div className="reader-page-controls">
-            <label>
-              <span className="sr-only">Page</span>
-              <input type="number" min="1" max={pageCount || undefined} value={page} onChange={(event) => onPage(event.target.value)} />
-            </label>
-            <span>/ {pageCount || '—'}</span>
-            <button type="button" onClick={() => onZoom((value) => Math.max(0.5, value - 0.1))} aria-label="Réduire le zoom"><FiMinus /></button>
-            <span>{Math.round(zoom * 100)} %</span>
-            <button type="button" onClick={() => onZoom((value) => Math.min(2.2, value + 0.1))} aria-label="Augmenter le zoom"><FiPlus /></button>
-          </div>
-        ) : (
-          <span className="reader-structured-label"><FiFileText aria-hidden="true" /> Lecture accessible</span>
-        )}
-      </div>
-      {showSaveStatus && (
-        <span
-          className={`reader-save-status is-${saveStatus.kind}`}
-          role="status"
-          aria-live="polite"
-          title={saveStatus.title || undefined}
+      <div className="reader-menu-wrap" ref={menuWrapRef}>
+        <button
+          type="button"
+          className="reader-menu-toggle"
+          aria-label="Menu du lecteur"
+          aria-haspopup="true"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((open) => !open)}
         >
-          {saveStatusIcon}
-          {saveStatus.label}
-        </span>
-      )}
-      <div className="reader-header-actions">
-        {onAnnotate && (
-          <button
-            type="button"
-            onClick={onAnnotate}
-            aria-label="Annoter dans mes notes"
-            title="Ouvrir mes notes pour ce document"
-          ><FiEdit3 aria-hidden="true" /><span>Annoter</span></button>
+          <FiMoreHorizontal aria-hidden="true" /><span>Menu</span>
+        </button>
+        {menuOpen && (
+          <div className="reader-menu" aria-label="Menu du lecteur">
+            {onAnnotate && (
+              <button
+                type="button"
+                className="reader-menu-canvas"
+                onClick={() => { closeMenu(); onAnnotate(); }}
+                aria-label="Ouvrir dans le canvas infini"
+                title="Ouvrir le canvas infini pour ce document"
+              >
+                <FiGrid aria-hidden="true" /> Ouvrir dans le canvas infini
+              </button>
+            )}
+            {showSaveStatus && (
+              <div className="reader-menu-row">
+                <span
+                  className={`reader-save-status is-${saveStatus.kind}`}
+                  role="status"
+                  aria-live="polite"
+                  title={saveStatus.title || undefined}
+                >
+                  {saveStatusIcon}
+                  {saveStatus.label}
+                </span>
+              </div>
+            )}
+            {pdfAvailable && structuredReady && (
+              <div className="reader-menu-row">
+                <div className="reader-mode-switch" role="group" aria-label="Mode de lecture">
+                  <button type="button" aria-pressed={pdfView} className={pdfView ? 'active' : ''} onClick={() => onSelectViewMode('pdf')}><FiBookOpen aria-hidden="true" /> PDF</button>
+                  <button type="button" aria-pressed={!pdfView} className={!pdfView ? 'active' : ''} onClick={() => onSelectViewMode('structured')}><FiFileText aria-hidden="true" /> Structuré</button>
+                </div>
+              </div>
+            )}
+            {pdfView ? (
+              <>
+                <div className="reader-menu-row">
+                  <div className="reader-page-controls">
+                    <label>
+                      <span className="sr-only">Page</span>
+                      <input type="number" min="1" max={pageCount || undefined} value={page} onChange={(event) => onPage(event.target.value)} />
+                    </label>
+                    <span>/ {pageCount || '—'}</span>
+                  </div>
+                </div>
+                <div className="reader-menu-row">
+                  <div className="reader-page-controls">
+                    <button type="button" onClick={() => onZoom((value) => Math.max(0.5, value - 0.1))} aria-label="Réduire le zoom"><FiMinus /></button>
+                    <span>{Math.round(zoom * 100)} %</span>
+                    <button type="button" onClick={() => onZoom((value) => Math.min(2.2, value + 0.1))} aria-label="Augmenter le zoom"><FiPlus /></button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="reader-menu-row">
+                <span className="reader-structured-label"><FiFileText aria-hidden="true" /> Lecture accessible</span>
+              </div>
+            )}
+            <button
+              type="button"
+              className={`reader-menu-item${sidebarOpen ? ' active' : ''}`}
+              onClick={() => { closeMenu(); onToggleSidebar(); }}
+              aria-label={sidebarOpen ? 'Masquer le plan et les notes' : 'Afficher le plan et les notes'}
+              aria-expanded={sidebarOpen}
+              aria-controls="reader-sidebar-panel"
+            ><FiSidebar aria-hidden="true" /> Notes</button>
+            <button
+              type="button"
+              className={`reader-menu-item${assistantOpen ? ' active' : ''}`}
+              onClick={() => { closeMenu(); onToggleAssistant(); }}
+              aria-label={assistantOpen ? 'Masquer l’assistant' : 'Afficher l’assistant'}
+              aria-expanded={assistantOpen}
+              aria-controls="reader-assistant-panel"
+            ><FiColumns aria-hidden="true" /> Assistant</button>
+            <button
+              type="button"
+              className="reader-menu-item"
+              onClick={() => { closeMenu(); onClose(); }}
+              aria-label="Fermer le lecteur"
+            ><FiX aria-hidden="true" /> Fermer le lecteur</button>
+          </div>
         )}
-        <button
-          type="button"
-          className={sidebarOpen ? 'active' : ''}
-          onClick={onToggleSidebar}
-          aria-label={sidebarOpen ? 'Masquer le plan et les notes' : 'Afficher le plan et les notes'}
-          aria-expanded={sidebarOpen}
-          aria-controls="reader-sidebar-panel"
-        ><FiSidebar aria-hidden="true" /><span>Notes</span></button>
-        <button
-          type="button"
-          className={assistantOpen ? 'active' : ''}
-          onClick={onToggleAssistant}
-          aria-label={assistantOpen ? 'Masquer l’assistant' : 'Afficher l’assistant'}
-          aria-expanded={assistantOpen}
-          aria-controls="reader-assistant-panel"
-        ><FiColumns aria-hidden="true" /><span>Assistant</span></button>
-        <button type="button" onClick={onClose} aria-label="Fermer le lecteur"><FiX /></button>
       </div>
     </header>
   );

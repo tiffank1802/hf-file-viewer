@@ -308,6 +308,10 @@ async function mockUnifiedPDF(page, { ranges = false, scanned = false, fixture =
   return state;
 }
 
+async function openReaderMenu(page) {
+  await page.getByRole('button', { name: 'Menu du lecteur' }).click();
+}
+
 async function selectPDFText(page) {
   await expect(page.locator('.reader-pdf-text span').filter({ hasText: 'Energie cinetique' }).first()).toBeVisible();
   await page.locator('.reader-pdf-text span').filter({ hasText: 'Energie cinetique' }).first().evaluate((span) => {
@@ -340,6 +344,7 @@ test('PDF unifié : note privée, réouverture, zoom, ancienne version et questi
   const marker = page.locator('.reader-highlight.annotation').first();
   await expect(marker).toBeVisible();
   const before = await marker.evaluate((element) => ({ left: element.style.left, top: element.style.top, width: element.style.width }));
+  await openReaderMenu(page);
   await page.getByRole('button', { name: 'Augmenter le zoom' }).click();
   await expect.poll(async () => marker.evaluate((element) => element.style.left)).toBe(before.left);
   const after = await marker.evaluate((element) => ({ left: element.style.left, top: element.style.top, width: element.style.width }));
@@ -354,6 +359,7 @@ test('PDF unifié : note privée, réouverture, zoom, ancienne version et questi
   await oldNote.locator('.reader-annotation-target').click();
   await expect(page.getByText(/doit être vérifiée avant de la positionner/)).toBeVisible();
 
+  await openReaderMenu(page);
   if (!(await page.getByRole('button', { name: 'Masquer l’assistant' }).isVisible())) await page.getByRole('button', { name: 'Afficher l’assistant' }).click();
   await expect(page.getByText(/Index local : 1\/1 pages/)).toBeVisible();
   await page.getByLabel('Question à l’assistant du document').fill('Que dit le PDF sur la vitesse ?');
@@ -419,6 +425,7 @@ test('PDF unifié : surlignage pendant le flux, avant done, sans voler le scroll
   await selectPDFText(page);
   await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
   const frame = page.locator('.reader-document');
+  await openReaderMenu(page);
   const pageInput = page.locator('.reader-page-controls input[type="number"]');
   await frame.evaluate((node) => { node.scrollTop = Math.min(220, node.scrollHeight - node.clientHeight); });
   const scrollBefore = await frame.evaluate((node) => node.scrollTop);
@@ -431,6 +438,7 @@ test('PDF unifié : surlignage pendant le flux, avant done, sans voler le scroll
   expect(await frame.evaluate((node) => node.scrollTop)).toBe(scrollBefore);
   // Successive evidence replaces the live preview instead of stacking highlights.
   await expect(page.locator('.reader-highlight.citation.transient')).toHaveCount(1);
+  await openReaderMenu(page);
   await expect(pageInput).toHaveValue('1');
   expect(new URL(page.url()).searchParams.get('page')).toBe(null);
 });
@@ -508,7 +516,9 @@ test('PDF unifié : sélection conservée après envoi et citation retrouvée ap
   await expect(highlight).toBeVisible();
   await assertHighlightInFrame();
 
+  await openReaderMenu(page);
   for (let step = 0; step < 4; step += 1) await page.getByRole('button', { name: 'Augmenter le zoom' }).click();
+  await page.getByRole('button', { name: 'Menu du lecteur' }).click();
   await citation.click();
   await expect(highlight).toBeVisible();
   await assertHighlightInFrame();
@@ -821,6 +831,7 @@ test('le texte saisi reste lisible sur les champs du lecteur en mode système so
   await page.emulateMedia({ colorScheme: 'dark' });
   await mockUnifiedPDF(page);
   await page.goto(`/read?path=${encodeURIComponent(PDF_PATH)}`);
+  await openReaderMenu(page);
   const pageNumber = page.getByRole('spinbutton', { name: 'Page', exact: true });
   await expect(pageNumber).toHaveValue('1');
   await pageNumber.focus();

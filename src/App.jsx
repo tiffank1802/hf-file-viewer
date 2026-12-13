@@ -22,7 +22,7 @@ import { buildHomeCards } from './utils/spaces';
 import { useAuth } from './hooks/useAuth';
 import { useFavorites } from './hooks/useFavorites';
 import { useExplorerPersonal } from './hooks/useExplorerPersonal';
-import { getName, normalizeBucketItem } from './utils/files';
+import { getExtension, getName, normalizeBucketItem } from './utils/files';
 import { orderPinnedFolders } from './utils/explorerPersonal';
 import { isTauriRuntime } from './utils/runtime';
 import { requestUpdateCheck, sendFinderCommand } from './utils/finderCommands';
@@ -97,6 +97,19 @@ export default function App() {
     const item = normalizeBucketItem(file);
     if (!item.path || !canOpenStructuredReader(item.path)) return;
     readerReturnUrl.current = `${window.location.pathname}${window.location.search}`;
+    // PDFs open in the infinite canvas: NotesApp find-or-creates the
+    // document-linked canvas from ?path= (?page= carries the preview page).
+    // Other structured formats keep the classic /read flow below; direct
+    // /read URLs are unaffected.
+    if (getExtension(item.path) === 'pdf') {
+      const params = new URLSearchParams({ path: item.path });
+      if (Number(item.previewPage) > 1) params.set('page', String(item.previewPage));
+      window.history.pushState({ notes: true }, '', `/notes?${params}`);
+      setSelectedFile(null);
+      setReaderFile(null);
+      setNotesRoute(true);
+      return;
+    }
     const params = new URLSearchParams({ path: item.path });
     if (Number(item.previewPage) > 1) params.set('page', String(item.previewPage));
     window.history.pushState({ reader: true }, '', `/read?${params}`);
@@ -104,8 +117,10 @@ export default function App() {
     setSelectedFile(null);
     setReaderFile(item);
   }, []);
-  // Recommendations rail opener: the reader when the file is eligible
-  // (Explorer's onReadFile), otherwise the preview (Explorer's onOpenFile).
+  // Recommendations rail opener: openReader when the file is eligible
+  // (PDFs now open in the infinite canvas via openReader, other formats
+  // in the classic reader — Explorer's onReadFile), otherwise the
+  // preview (Explorer's onOpenFile).
   const openRecoItem = useCallback(({ path } = {}) => {
     const item = normalizeBucketItem({ path, type: 'file' });
     if (!item.path) return;
