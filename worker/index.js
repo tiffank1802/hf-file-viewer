@@ -1,3 +1,4 @@
+import { handleAuthRequest } from './auth.js';
 import { handleFavoritesRequest } from './favorites.js';
 import { handleRecommendationsRequest } from './recommendations.js';
 
@@ -115,17 +116,27 @@ function withCorsHeaders(response, allowedOrigin) {
 
 export default {
   // Daily retention purge (wrangler.jsonc triggers.crons): raw
-  // recommendation events older than 180 days are deleted. Aggregates are
-  // computed from events on demand, so purging only bounds history depth.
+  // recommendation events older than 180 days are deleted, then expired
+  // D1 auth sessions. Aggregates are computed from events on demand,
+  // so purging only bounds history depth.
   async scheduled(event, env) {
     if (!env?.USER_DB) return;
     try {
       const result = await env.USER_DB
         .prepare("DELETE FROM reco_events WHERE created_at < datetime('now', '-180 days')")
         .run();
-      console.log('reco retention purge: deleted', result?.meta?.changes ?? 0, 'events');
+      const sessions = await env.USER_DB
+        .prepare("DELETE FROM sessions WHERE expires_at < datetime('now')")
+        .run();
+      console.log(
+        'retention purge: deleted',
+        result?.meta?.changes ?? 0,
+        'reco events,',
+        sessions?.meta?.changes ?? 0,
+        'expired sessions',
+      );
     } catch (error) {
-      console.error('reco retention purge failed', error?.name);
+      console.error('retention purge failed', error?.name);
     }
   },
 
@@ -268,6 +279,11 @@ async function handleApiRequest(request, url, env, ctx) {
         assertMethod(request, url.pathname === '/api/favorites' ? ['GET', 'POST'] : ['POST']);
         const favoritesResponse = await handleFavoritesRequest(request, env);
         return favoritesResponse ?? (await proxyGoAuth(request, env));
+      }
+
+      if (url.pathname.startsWith('/api/auth/')) {
+        const authResponse = await handleAuthRequest(request, env);
+        if (authResponse) return authResponse;
       }
 
       if (url.pathname.startsWith('/api/auth/')) {

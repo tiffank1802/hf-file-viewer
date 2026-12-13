@@ -33,7 +33,9 @@
 		"MAX_SOLIDWORKS_BUNDLE_BYTES": "262144000",
 		"GO_API_ORIGIN": "https://enise-docs-api-mb66o5jbpa-ew.a.run.app",
 		"APPWRITE_PROJECT_ID": "69cedb12002acdd498e0",
-		"APPWRITE_ENDPOINT": "https://fra.cloud.appwrite.io/v1"
+		"APPWRITE_ENDPOINT": "https://fra.cloud.appwrite.io/v1",
+		"USER_DB_AUTH_ENABLED": "1",
+		"USER_DB_FAVORITES_ENABLED": "1"
 	},
 	"observability": {
 		"enabled": true,
@@ -71,6 +73,14 @@
 			"namespace_id": "2102",
 			"simple": {
 				"limit": 60,
+				"period": 60
+			}
+		},
+		{
+			"name": "AUTH_LIMITER",
+			"namespace_id": "2103",
+			"simple": {
+				"limit": 10,
 				"period": 60
 			}
 		}

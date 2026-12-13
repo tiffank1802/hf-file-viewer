@@ -5,6 +5,8 @@
 // for every row. Mirrors the Go contract (internal/api/favorites.go and
 // internal/appwrite/favorites.go).
 
+import { resolveD1SessionUserId } from './auth.js';
+
 const FAVORITES_PATH = '/api/favorites';
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_IMPORT_BODY_BYTES = 64 * 1024;
@@ -369,8 +371,33 @@ async function findExistingByPathKey(db, userId, pathKey) {
   return toPublicFavorite(row);
 }
 
-/** Validates the Appwrite session cookie and resolves the account id. */
+/**
+ * Validates the session cookie and resolves the account id. D1
+ * sessions (worker/auth.js) are checked locally first, before any
+ * Appwrite configuration is required; everything else goes through
+ * the Appwrite /account lookup below, unchanged.
+ */
 async function authenticate(request, env, fetchImpl, unauthorizedMessage, pathname) {
+  const peekedSecret = sessionFromCookie(request);
+  if (peekedSecret.startsWith('d1_')) {
+    if (countSessionCookies(request) > 1) {
+      return { response: errorResponse(401, unauthorizedMessage) };
+    }
+    let userId = null;
+    try {
+      userId = await resolveD1SessionUserId(env?.USER_DB, peekedSecret);
+    } catch (error) {
+      console.error('favorites:unhandled', error?.name, pathname);
+      return { response: errorResponse(503, UNAVAILABLE_MESSAGE) };
+    }
+    if (userId) return { userId };
+    return {
+      response: errorResponse(401, 'Session expirée. Reconnecte-toi.', {
+        'Set-Cookie': clearSessionCookieValue(request),
+      }),
+    };
+  }
+
   const projectId = String(env?.APPWRITE_PROJECT_ID || '').trim();
   if (!isValidId(projectId)) return { response: errorResponse(503, NOT_CONFIGURED_MESSAGE) };
 

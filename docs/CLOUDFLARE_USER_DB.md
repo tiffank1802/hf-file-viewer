@@ -52,23 +52,27 @@ one inserted user/profile/favorite/PDF annotation that was deleted again.
 
 ## Current state
 
-- Accounts (email, password, name) still live in **Appwrite Auth**.
+- New accounts (email, password, name) are created in **D1** by the
+  Worker auth slice (see *D1 authentication* below, enabled
+  2026-12-13). Legacy Appwrite accounts keep working through the Go
+  proxy fallback while their session cookies are Appwrite-issued —
+  currently blocked by the Appwrite project pause (see below).
 - Profiles, conversations, messages and annotations still live in the
-  Appwrite database `enise_docs`, accessed by the Go API. Favorites also
-  still live there in production (see the opt-in below).
+  Appwrite database `enise_docs`, accessed by the Go API, for legacy
+  accounts. D1-native profiles live in D1 `profiles`.
 - Favorites slice implemented in `worker/favorites.js`, wired in
-  `worker/index.js`, same JSON contract as Go `/api/favorites*`, session
-  validated against Appwrite `/account`, rows scoped by `user_id` in SQL.
-  **OPT-IN:** handled in the Worker only when `env.USER_DB` is present
-  **and** `USER_DB_FAVORITES_ENABLED='1'`; otherwise requests still proxy
-  to Go/Appwrite (current production behavior). The flag is **not** set in
-  `wrangler.jsonc`.
+  `worker/index.js`, same JSON contract as Go `/api/favorites*`, rows
+  scoped by `user_id` in SQL. **Enabled 2026-12-13**
+  (`USER_DB_FAVORITES_ENABLED=1`): D1 sessions are validated locally,
+  Appwrite sessions still validate against Appwrite `/account` and
+  read/write the D1 table under the Appwrite user id.
 
-## Enabling favorites on D1 (procedure, not done by default)
+## Enabling favorites on D1 (procedure, was not done by default)
 
-Do not enable in production until the known gaps below are assessed.
-Enabling remains **NO-GO** until WAF/list limiting is evidenced and the
-checklist below (including the M4 items) is completed.
+Enabled on 2026-12-13 together with D1 auth (Appwrite project paused,
+so legacy favorites cannot be backfilled until it is restored). The
+checklist below remains the reference for the remaining gaps
+(WAF/list limiting evidence, backfill set-equality for legacy rows).
 
 0. **Confirm the flag is off before deploying this code:** the `USER_DB`
    binding is already in the production config, so check the Cloudflare
@@ -104,16 +108,57 @@ checklist below (including the M4 items) is completed.
 - Rate limiting: mutation limiter binding implemented fail-closed
   (10/min/IP, mirroring Go's `authHits`) — without the binding,
   mutations return `503` instead of calling Appwrite. The list (`GET`)
-  path is only limited when the same limiter is available; it still
-  needs a WAF rule before enabling. Enabling remains **NO-GO** until
-  WAF/list limiting is evidenced and the enabling checklist above
-  (including the M4 items) is completed.
+  path is limited by the same binding when present (it is deployed);
+  a dedicated WAF rule for the list path remains recommended hardening.
+  The favorites flag was enabled on 2026-12-13 together with D1 auth
+  (below) after the Appwrite project paused (signup/login 403
+  `project_paused`); Appwrite-side favorites of legacy users remain
+  invisible until those accounts are restored/backfilled.
 - Remove is always `200` (idempotent, Go parity), even when the row is
   already gone or belongs to someone else. Only the note update `404`s
   on an unknown or foreign row — a deliberate deviation from the Go
   contract, kept because it avoids confirming nothing to other users.
 - Profiles, conversations, messages and annotations still run on
   Appwrite/Go; only favorites have a Worker/D1 slice.
+
+## D1 authentication (enabled 2026-12-13)
+
+Accounts are now created **directly in Cloudflare D1** by the Worker
+(`USER_DB_AUTH_ENABLED=1` in `wrangler.jsonc` vars, with
+`USER_DB_FAVORITES_ENABLED=1`): `POST /api/auth/signup|login|logout|
+profile|password` and `GET /api/auth/session` are handled by
+`worker/auth.js` when the `enise_session` cookie is a D1 token (`d1_…`);
+all other cookies (legacy Appwrite sessions, verify/recover) still fall
+through to the Go proxy. Passwords are PBKDF2-HMAC-SHA256 (600k
+iterations, per-user salt, format `pbkdf2-sha256$…` in
+`users.password_hash`); sessions are 30-day tokens stored SHA-256-hashed
+in `sessions`. Migration `0005_auth.sql` was applied remotely before
+enabling. Rate limiting: `AUTH_LIMITER` binding (10/min/IP, namespace
+`2103`), fail-closed on signup/login/profile/password.
+
+Migration semantics for pre-existing Appwrite users:
+
+- Their Appwrite passwords cannot be migrated (not exportable). A
+  backfilled D1 row has `password_hash = NULL` + `must_reset_password
+  = 1`; an operator sets a temporary hash with
+  `scripts/set-d1-user-password.mjs --email <email> --apply`
+  (`D1_TEMP_PASSWORD` env var), the user logs in once (restricted
+  session, `mustReset: true`), and changes the password in the existing
+  profile UI — rotation revokes all prior sessions.
+- While the Appwrite project is paused, legacy logins fail (403
+  `project_paused`) regardless of D1; restore the project in the
+  Appwrite console to backfill its data (profiles/favorites/
+  conversations/messages/annotations) into D1.
+- Email verification/recovery still proxy to Go/Appwrite and are
+  unavailable while paused; `password_resets` exists for the future
+  email provider. Reader annotations still go through Go/Appwrite —
+  a Worker annotations slice is the remaining step to fully remove
+  Appwrite.
+
+Rollback: unset `USER_DB_AUTH_ENABLED` (and favorites) in
+`wrangler.jsonc` vars and redeploy the Worker. D1-native sessions stop
+validating (users re-login via Go/Appwrite once restored); D1 rows are
+kept.
 
 ## Recommendation events (same D1, separate flag)
 
