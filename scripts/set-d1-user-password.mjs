@@ -28,9 +28,19 @@ const MAX_EMAIL_BYTES = 320;
  * PBKDF2-HMAC-SHA256, 32-byte key). `salt` may be a Buffer/Uint8Array
  * (tests); a fresh 16-byte random salt is generated when omitted.
  */
+// Must mirror worker/auth.js deriveBits exactly: remote workerd caps a
+// single deriveBits call at 100000 iterations, so both sides derive in
+// <=100000-iteration rounds chained by output (600000 total by default).
+const PBKDF2_CHUNK_ITERATIONS = 100000;
+
 export function computeStoredHash(password, { iterations = PBKDF2_ITERATIONS, salt } = {}) {
   const saltBytes = salt === undefined ? randomBytes(SALT_BYTES) : Buffer.from(salt);
-  const derived = pbkdf2Sync(String(password), saltBytes, iterations, DERIVED_BYTES, 'sha256');
+  let material = Buffer.from(String(password ?? ''), 'utf8');
+  let derived = null;
+  for (let remaining = iterations; remaining > 0; remaining -= PBKDF2_CHUNK_ITERATIONS) {
+    derived = pbkdf2Sync(material, saltBytes, Math.min(PBKDF2_CHUNK_ITERATIONS, remaining), DERIVED_BYTES, 'sha256');
+    material = derived;
+  }
   return `pbkdf2-sha256$${iterations}$${saltBytes.toString('base64')}$${derived.toString('base64')}`;
 }
 

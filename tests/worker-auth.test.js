@@ -560,6 +560,13 @@ test('password validation uses byte lengths like Go', async () => {
   assert.match(fallbackHash, /^pbkdf2-sha256\$600000\$/);
 });
 
+test('hashPassword chains >100000 iterations across deriveBits rounds (remote workerd cap)', async () => {
+  const stored = await hashPassword(PASSWORD, { pbkdf2Iterations: 250000 });
+  assert.match(stored, /^pbkdf2-sha256\$250000\$/);
+  assert.equal(await verifyPassword(PASSWORD, stored), true);
+  assert.equal(await verifyPassword('nope-nope-nope', stored), false);
+});
+
 test('login: wrong password, unknown email and NULL hash are generic 401; must_reset is 403', async () => {
   const harness = createHarness();
   await signupOk(harness);

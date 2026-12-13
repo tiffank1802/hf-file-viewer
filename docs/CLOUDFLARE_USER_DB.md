@@ -130,8 +130,11 @@ profile|password` and `GET /api/auth/session` are handled by
 `worker/auth.js` when the `enise_session` cookie is a D1 token (`d1_…`);
 all other cookies (legacy Appwrite sessions, verify/recover) still fall
 through to the Go proxy. Passwords are PBKDF2-HMAC-SHA256 (600k
-iterations, per-user salt, format `pbkdf2-sha256$…` in
-`users.password_hash`); sessions are 30-day tokens stored SHA-256-hashed
+iterations total, per-user salt, format `pbkdf2-sha256$…` in
+`users.password_hash`); derivation is chained in ≤100k-iteration rounds
+because remote workerd rejects a single `deriveBits` call above 100000
+iterations (verified live 2026-12-13 — local workerd accepts 600k,
+which hid the bug until production smoke). Sessions are 30-day tokens stored SHA-256-hashed
 in `sessions`. Migration `0005_auth.sql` was applied remotely before
 enabling. Rate limiting: `AUTH_LIMITER` binding (10/min/IP, namespace
 `2103`), fail-closed on signup/login/profile/password.

@@ -179,20 +179,28 @@ function parseStoredHash(stored) {
   return { iterations, salt, hash };
 }
 
+// Remote workerd rejects PBKDF2 above 100000 iterations per deriveBits
+// call ("iteration counts above 100000 are not supported", verified live
+// 2026-12-13; local workerd accepts 600000). Derive in <=100000-iteration
+// rounds chained by feeding each round's output as the next round's key
+// material: the same PBKDF2 primitive, the same total work factor
+// (600000 by default), and stored hashes stay verifiable everywhere.
+const PBKDF2_CHUNK_ITERATIONS = 100000;
+
 async function deriveBits(password, salt, iterations) {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(password),
-    'PBKDF2',
-    false,
-    ['deriveBits'],
-  );
-  const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', hash: 'SHA-256', salt, iterations },
-    key,
-    DERIVED_BYTES * 8,
-  );
-  return new Uint8Array(bits);
+  let material = new TextEncoder().encode(String(password ?? ''));
+  let derived = null;
+  for (let remaining = iterations; remaining > 0; remaining -= PBKDF2_CHUNK_ITERATIONS) {
+    const key = await crypto.subtle.importKey('raw', material, 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', hash: 'SHA-256', salt, iterations: Math.min(PBKDF2_CHUNK_ITERATIONS, remaining) },
+      key,
+      DERIVED_BYTES * 8,
+    );
+    derived = new Uint8Array(bits);
+    material = derived;
+  }
+  return derived;
 }
 
 function constantTimeEqual(a, b) {
