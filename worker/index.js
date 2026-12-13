@@ -1,3 +1,5 @@
+import { handleFavoritesRequest } from './favorites.js';
+
 const HF_ORIGIN = 'https://huggingface.co';
 const DEFAULT_BUCKET_ID = 'ktongue/ENISE-SITE';
 /**
@@ -92,7 +94,17 @@ export function resolveAllowedCorsOrigin(request, env) {
 
 function withCorsHeaders(response, allowedOrigin) {
   if (!allowedOrigin || !response) return response;
+  // Re-wrapping a Response can drop Set-Cookie (forbidden header in
+  // some runtimes): capture it first and re-append it on the copy.
+  const setCookies =
+    typeof response.headers.getSetCookie === 'function'
+      ? response.headers.getSetCookie()
+      : response.headers.get('Set-Cookie')
+        ? [response.headers.get('Set-Cookie')]
+        : [];
   const wrapped = new Response(response.body, response);
+  wrapped.headers.delete('Set-Cookie');
+  for (const cookie of setCookies) wrapped.headers.append('Set-Cookie', cookie);
   wrapped.headers.set('Access-Control-Allow-Origin', allowedOrigin);
   wrapped.headers.set('Access-Control-Allow-Credentials', 'true');
   wrapped.headers.set('Access-Control-Expose-Headers', CORS_EXPOSE_HEADERS);
@@ -230,9 +242,14 @@ async function handleApiRequest(request, url, env, ctx) {
         return await proxyGoAuth(request, env);
       }
 
-      if (url.pathname.startsWith('/api/auth/') || url.pathname === '/api/favorites' || url.pathname.startsWith('/api/favorites/')) {
-        const readable = url.pathname === '/api/auth/session' || url.pathname === '/api/favorites';
-        assertMethod(request, readable ? ['GET'] : ['POST']);
+      if (url.pathname === '/api/favorites' || url.pathname.startsWith('/api/favorites/')) {
+        assertMethod(request, url.pathname === '/api/favorites' ? ['GET', 'POST'] : ['POST']);
+        const favoritesResponse = await handleFavoritesRequest(request, env);
+        return favoritesResponse ?? (await proxyGoAuth(request, env));
+      }
+
+      if (url.pathname.startsWith('/api/auth/')) {
+        assertMethod(request, url.pathname === '/api/auth/session' ? ['GET'] : ['POST']);
         return await proxyGoAuth(request, env);
       }
 

@@ -1,8 +1,9 @@
 # Cloudflare user database (D1)
 
 A fresh Cloudflare D1 database for user data was provisioned directly in
-Cloudflare on 2026-12-13. This is step 1 only: schema and binding. No runtime
-code reads it yet.
+Cloudflare on 2026-12-13. Schema and binding first; a favorites runtime slice
+has since been added behind an opt-in flag (see below). The flag is **not**
+set in `wrangler.jsonc`, so production behavior is unchanged.
 
 ## Provisioned resources
 
@@ -49,13 +50,70 @@ Mapping rules and deliberate omissions:
 All tables were verified empty after applying the migration, then probed with
 one inserted user/profile/favorite/PDF annotation that was deleted again.
 
-## Current state (unchanged runtime)
+## Current state
 
 - Accounts (email, password, name) still live in **Appwrite Auth**.
-- Profiles, favorites, conversations, messages and annotations still live
-  in the Appwrite database `enise_docs`, accessed by the Go API.
-- The Cloudflare Worker only proxies `/api/*` to the Go API and serves
-  static assets; nothing reads `env.USER_DB` yet.
+- Profiles, conversations, messages and annotations still live in the
+  Appwrite database `enise_docs`, accessed by the Go API. Favorites also
+  still live there in production (see the opt-in below).
+- Favorites slice implemented in `worker/favorites.js`, wired in
+  `worker/index.js`, same JSON contract as Go `/api/favorites*`, session
+  validated against Appwrite `/account`, rows scoped by `user_id` in SQL.
+  **OPT-IN:** handled in the Worker only when `env.USER_DB` is present
+  **and** `USER_DB_FAVORITES_ENABLED='1'`; otherwise requests still proxy
+  to Go/Appwrite (current production behavior). The flag is **not** set in
+  `wrangler.jsonc`.
+
+## Enabling favorites on D1 (procedure, not done by default)
+
+Do not enable in production until the known gaps below are assessed.
+Enabling remains **NO-GO** until WAF/list limiting is evidenced and the
+checklist below (including the M4 items) is completed.
+
+0. **Confirm the flag is off before deploying this code:** the `USER_DB`
+   binding is already in the production config, so check the Cloudflare
+   dashboard (and `wrangler.jsonc`) has **no**
+   `USER_DB_FAVORITES_ENABLED=1` before deploying Worker code that reads
+   it. Deploying with the flag unset is fine; flipping it is not.
+   **Warning:** the public `GO_API_ORIGIN` lets any session holder call
+   the Go API directly, bypassing this gate entirely — a known
+   split-brain source (writes can land in Appwrite while the Worker
+   serves D1) until Cloud Run ingress is restricted.
+1. **Backfill** favorites from Appwrite `enise_docs` into D1, preserving
+   row ids as the D1 `id` and user ids as `user_id`. Verify by sorted
+   `(user_id,path_key,id)` SET equality between Appwrite and D1 — not by
+   counts alone, which can hide swapped or missing rows. Run a final
+   delta-sync in a low-traffic window immediately before the flip so
+   rows written to Appwrite after the bulk backfill are not stranded.
+2. **Set the flag:** add `"USER_DB_FAVORITES_ENABLED": "1"` to `vars` in
+   `wrangler.jsonc` and deploy the Worker (`npx wrangler deploy`), or set
+   it in the Cloudflare dashboard under the Worker's variables. (The
+   legacy `wrangler vars put` flow is deprecated in Wrangler 4; prefer the
+   config/dashboard route.) This is a plain flag, not a secret.
+3. **Smoke test** with two test accounts: add / list / remove / note on
+   favorites, and confirm cross-account isolation (each account only sees
+   its own rows).
+4. **Rollback:** unset `USER_DB_FAVORITES_ENABLED` and redeploy. Go/Appwrite
+   rows are untouched during the slice because writes go to D1 only when
+   enabled — **warn:** favorites created while the flag was enabled live
+   only in D1, so rollback loses visibility of those until they are
+   backfilled back to Appwrite.
+
+## Known gaps
+
+- Rate limiting: mutation limiter binding implemented fail-closed
+  (10/min/IP, mirroring Go's `authHits`) — without the binding,
+  mutations return `503` instead of calling Appwrite. The list (`GET`)
+  path is only limited when the same limiter is available; it still
+  needs a WAF rule before enabling. Enabling remains **NO-GO** until
+  WAF/list limiting is evidenced and the enabling checklist above
+  (including the M4 items) is completed.
+- Remove is always `200` (idempotent, Go parity), even when the row is
+  already gone or belongs to someone else. Only the note update `404`s
+  on an unknown or foreign row — a deliberate deviation from the Go
+  contract, kept because it avoids confirming nothing to other users.
+- Profiles, conversations, messages and annotations still run on
+  Appwrite/Go; only favorites have a Worker/D1 slice.
 
 ## Commands
 

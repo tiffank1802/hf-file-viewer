@@ -31,7 +31,9 @@
 		"MAX_SOLIDWORKS_BYTES": "104857600",
 		"MAX_SOLIDWORKS_DEPENDENCY_FILES": "64",
 		"MAX_SOLIDWORKS_BUNDLE_BYTES": "262144000",
-		"GO_API_ORIGIN": "https://enise-docs-api-mb66o5jbpa-ew.a.run.app"
+		"GO_API_ORIGIN": "https://enise-docs-api-mb66o5jbpa-ew.a.run.app",
+		"APPWRITE_PROJECT_ID": "69cedb12002acdd498e0",
+		"APPWRITE_ENDPOINT": "https://fra.cloud.appwrite.io/v1"
 	},
 	"observability": {
 		"enabled": true,
@@ -50,6 +52,16 @@
 			"database_name": "enise-users",
 			"database_id": "e8598017-3ffd-465c-a0c3-6f75b82330fa",
 			"migrations_dir": "migrations"
+		}
+	],
+	"ratelimits": [
+		{
+			"name": "FAVORITES_MUTATION_LIMITER",
+			"namespace_id": "2101",
+			"simple": {
+				"limit": 10,
+				"period": 60
+			}
 		}
 	]
 }
