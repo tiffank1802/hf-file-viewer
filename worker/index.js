@@ -1,5 +1,7 @@
 import { handleAnnotationsRequest } from './annotations.js';
 import { handleAuthRequest } from './auth.js';
+import { handleCanvasesRequest } from './canvases.js';
+import { handleConversationsRequest } from './conversations.js';
 import { handleFavoritesRequest } from './favorites.js';
 import { handleRecommendationsRequest } from './recommendations.js';
 
@@ -259,6 +261,16 @@ async function handleApiRequest(request, url, env, ctx) {
         return await proxyGoChat(request, env);
       }
 
+      if (
+        url.pathname === '/api/chat/conversations' ||
+        url.pathname.startsWith('/api/chat/conversations/')
+      ) {
+        const root = url.pathname === '/api/chat/conversations';
+        assertMethod(request, root ? ['GET', 'POST'] : ['GET', 'POST', 'DELETE']);
+        const conversationsResponse = await handleConversationsRequest(request, env);
+        return conversationsResponse ?? (await proxyGoChat(request, env));
+      }
+
       if (url.pathname === '/api/chat/status' || url.pathname === '/api/chat') {
         assertMethod(request, url.pathname === '/api/chat' ? ['POST'] : ['GET']);
         return await proxyGoChat(request, env);
@@ -281,6 +293,19 @@ async function handleApiRequest(request, url, env, ctx) {
         assertMethod(request, url.pathname === '/api/favorites' ? ['GET', 'POST'] : ['POST']);
         const favoritesResponse = await handleFavoritesRequest(request, env);
         return favoritesResponse ?? (await proxyGoAuth(request, env));
+      }
+
+      if (url.pathname === '/api/canvases' || url.pathname.startsWith('/api/canvases/')) {
+        const root = url.pathname === '/api/canvases';
+        assertMethod(request, root ? ['GET', 'POST'] : ['GET', 'PUT', 'DELETE']);
+        const canvasesResponse = await handleCanvasesRequest(request, env);
+        return (
+          canvasesResponse ??
+          jsonResponse(
+            { error: 'Route API introuvable.' },
+            { status: 404, cacheControl: 'no-store' },
+          )
+        );
       }
 
       if (url.pathname.startsWith('/api/auth/')) {

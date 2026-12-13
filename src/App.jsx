@@ -30,6 +30,7 @@ import './index.css';
 import './components/explorer/explorer.css';
 
 const DocumentWorkspace = lazy(() => import('./reader/DocumentWorkspace'));
+const NotesApp = lazy(() => import('./notes/NotesApp'));
 
 export default function App() {
   const library = useLibrary();
@@ -45,6 +46,7 @@ export default function App() {
   const [selectedFile, setSelectedFile] = useState(null);
   const [studyFile, setStudyFile] = useState(null);
   const [readerFile, setReaderFile] = useState(() => readerFileFromRoute(window.location.pathname, window.location.search));
+  const [notesRoute, setNotesRoute] = useState(() => window.location.pathname.startsWith('/notes'));
   const readerReturnUrl = useRef('/');
   const readerOpenedHere = useRef(false);
   const [searchState, setSearchState] = useState({ open: false, mode: 'search', sequence: 0 });
@@ -135,14 +137,17 @@ export default function App() {
   }, [openAuth, openDownload]);
 
   useEffect(() => {
-    const onPopState = () => setReaderFile(readerFileFromRoute(window.location.pathname, window.location.search));
+    const onPopState = () => {
+      setReaderFile(readerFileFromRoute(window.location.pathname, window.location.search));
+      setNotesRoute(window.location.pathname.startsWith('/notes'));
+    };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   useEffect(() => {
     const onKeyDown = (event) => {
-      if (event.defaultPrevented || event.isComposing || searchState.open || authPanel.open || selectedFile || document.querySelector('.finder-dialog[open]')) return;
+      if (notesRoute || event.defaultPrevented || event.isComposing || searchState.open || authPanel.open || selectedFile || document.querySelector('.finder-dialog[open]')) return;
       const target = event.target;
       const isTyping = target instanceof HTMLElement && (
         target.matches('input, textarea, select') || target.isContentEditable
@@ -157,13 +162,13 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [authPanel.open, openSearch, searchState.open, selectedFile]);
+  }, [authPanel.open, notesRoute, openSearch, searchState.open, selectedFile]);
 
   const selectedIsFavorite = selectedFile ? favoritePaths.includes(selectedFile.path) : false;
 
   const nativeMenuAction = useEffectEvent((command) => {
     if (command === 'update') { requestUpdateCheck(); return; }
-    if (readerFile || selectedFile || studyFile || searchState.open || authPanel.open || downloadOpen || document.querySelector('.finder-dialog[open]')) return;
+    if (notesRoute || readerFile || selectedFile || studyFile || searchState.open || authPanel.open || downloadOpen || document.querySelector('.finder-dialog[open]')) return;
     if (command === 'search') openSearch('search');
     else sendFinderCommand(command);
   });
@@ -195,6 +200,26 @@ export default function App() {
             onRequireAuth={() => openAuth('signin')}
             onClose={closeReader}
           />
+        </Suspense>
+        <AuthPanel
+          open={authPanel.open}
+          mode={authPanel.mode}
+          onModeChange={(mode) => setAuthPanel({ open: true, mode })}
+          onClose={closeAuth}
+        />
+      </>
+    );
+  }
+
+  // Notes route: reader precedence above wins for /read; /notes never overlaps.
+  if (notesRoute) {
+    return (
+      <>
+        <AppUpdateBanner suspended />
+        <Suspense fallback={<div className="reader-route-loading">Chargement des notes…</div>}>
+          {/* Discard the previous account's private notes state on account changes.
+              NotesApp sits inside AuthProvider (see main.jsx) and reads useAuth. */}
+          <NotesApp key={auth.user?.id || 'anonymous'} />
         </Suspense>
         <AuthPanel
           open={authPanel.open}

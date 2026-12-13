@@ -488,6 +488,23 @@ export function enqueueMutation(type, payload, options = {}) {
     return pushOp();
   }
 
+  if (type === 'canvas.upsert') {
+    // Notes canvases: one pending snapshot per canvas id; the newest
+    // snapshot replaces the queued payload instead of stacking upserts.
+    const canvasId = incoming.canvas?.id;
+    if (canvasId != null && canvasId !== '') {
+      const existingIndex = ops.findIndex(
+        (op) => op.type === 'canvas.upsert' && sameId(op.payload?.canvas?.id, canvasId),
+      );
+      if (existingIndex >= 0) {
+        ops[existingIndex].payload = clone(incoming);
+        writeOps(ops);
+        return cloneOp(ops[existingIndex]);
+      }
+    }
+    return pushOp();
+  }
+
   return pushOp();
 }
 

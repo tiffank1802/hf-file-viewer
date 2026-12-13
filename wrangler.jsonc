@@ -91,6 +91,22 @@
 				"limit": 10,
 				"period": 60
 			}
+		},
+		{
+			"name": "CHAT_HISTORY_LIMITER",
+			"namespace_id": "2105",
+			"simple": {
+				"limit": 60,
+				"period": 60
+			}
+		},
+		{
+			"name": "CANVASES_LIMITER",
+			"namespace_id": "2106",
+			"simple": {
+				"limit": 60,
+				"period": 60
+			}
 		}
 	]
 }

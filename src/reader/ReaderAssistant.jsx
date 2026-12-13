@@ -7,8 +7,15 @@ import {
   useRef,
   useState,
 } from 'react';
-import { FiArrowUp, FiLoader, FiMessageCircle, FiRefreshCw, FiX } from 'react-icons/fi';
+import { FiArrowUp, FiLoader, FiMessageCircle, FiRefreshCw, FiTrash2, FiX } from 'react-icons/fi';
 import CitationLink from '../components/CitationLink';
+import { useAuth } from '../hooks/useAuth';
+import {
+  appendExchange,
+  deleteHistoryForDocument,
+  flushGuestHistory,
+  loadHistoryForDocument,
+} from '../services/chatHistory';
 import { CHAT_SURFACE, streamStudyChat } from '../services/studyStream';
 import { AssistantMessageBody } from './markdownText';
 import { emitReaderMetric } from './readerMetrics';
@@ -32,7 +39,9 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
   onShowNotes,
   open = true,
   currentPage,
+  authenticated = false,
 }, ref) {
+  const auth = useAuth();
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -43,10 +52,26 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
   const [scopeChoice, setScopeChoice] = useState('');
   const [attachedAnchor, setAttachedAnchor] = useState(null);
   const [following, setFollowing] = useState(true);
+  const [confirmClear, setConfirmClear] = useState(false);
   const logRef = useRef(null);
   const inputRef = useRef(null);
   const abortRef = useRef(null);
   const idRef = useRef(0);
+  // History persistence (services/chatHistory): the server conversation id
+  // (null while guest/cache-only), a token guarding stale async loads
+  // after a document change, the in-flight exchange captured at submit
+  // time, and the set of assistant ids already persisted so a replayed
+  // completion cannot store the same exchange twice.
+  const conversationIdRef = useRef(null);
+  const historyLoadTokenRef = useRef(0);
+  const sourcePathRef = useRef(document?.sourcePath || '');
+  const messagesRef = useRef([]);
+  const pendingExchangeRef = useRef(null);
+  const persistedExchangeIdsRef = useRef(new Set());
+  const appendInFlightRef = useRef(null);
+  const clearGenerationRef = useRef(0);
+  const clearConfirmTimerRef = useRef(null);
+  const wasAuthenticatedRef = useRef(undefined);
   const pdfMode = Boolean(document?.pdfMode);
   const ready = !stale && (pdfMode ? Boolean(document?.sourceRevision) : document?.status === 'structured-ready');
 
@@ -75,6 +100,15 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
       { id: userID, role: 'user', text, selection: anchor?.quote || '', sentScope },
       { id: assistantID, role: 'assistant', text: '', pending: true, citations: [] },
     ]);
+    // Captured at submit time: completion handlers only receive assistant
+    // deltas, so the user text/ids live here until the exchange completes.
+    pendingExchangeRef.current = {
+      userText: text,
+      userId: userID,
+      assistantId: assistantID,
+      sourcePath: document.sourcePath,
+      generation: clearGenerationRef.current,
+    };
     setInput('');
     setBusy(true);
     const controller = new AbortController();
@@ -89,6 +123,8 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
     // and the Set keeps one answer from replaying the same evidence forever.
     let answerText = '';
     let citationTable = [];
+    let sawDone = false;
+    let sawStreamError = false;
     let lastStreamedCitation = null;
     const emittedCitations = new Set();
     const publishCitations = (value, table) => {
@@ -104,6 +140,46 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
       const finalCitation = { ...citation };
       delete finalCitation.source;
       onStreamCitation?.(finalCitation, { final: true });
+    };
+    // Persist exactly once per completed exchange: the done event is the
+    // authoritative completion point, and the persisted-id guard makes a
+    // replayed done (or the clean-stream-end safety net below) harmless.
+    // Cancelled and failed exchanges never persist — neither the partial
+    // assistant text nor its user question — so a retry stays the single
+    // stored copy of the exchange.
+    const persistCompletedExchange = (finalText, finalCitations) => {
+      const exchange = pendingExchangeRef.current;
+      if (!exchange || exchange.assistantId !== assistantID) return;
+      // A clear-history click between submit and completion wins: the
+      // exchange that finishes afterwards is not stored.
+      if (exchange.generation !== clearGenerationRef.current) return;
+      if (persistedExchangeIdsRef.current.has(exchange.assistantId)) return;
+      if (!String(finalText || '').trim()) return;
+      persistedExchangeIdsRef.current.add(exchange.assistantId);
+      const appendPromise = appendExchange({
+        sourcePath: exchange.sourcePath,
+        authenticated,
+        conversationId: conversationIdRef.current,
+        userText: exchange.userText,
+        assistantText: finalText,
+        citations: finalCitations || [],
+        clientIds: { userId: exchange.userId, assistantId: exchange.assistantId },
+        userId: auth.user?.id || auth.user?.$id || null,
+      }).then(({ conversationId }) => {
+        if (conversationId && sourcePathRef.current === exchange.sourcePath
+          && exchange.generation === clearGenerationRef.current) {
+          conversationIdRef.current = conversationId;
+        }
+        return { conversationId };
+      }).catch(() => {
+        // appendExchange already falls back to the guest cache when the
+        // server refuses; a cache failure must never break the exchange.
+        return { conversationId: null };
+      });
+      appendInFlightRef.current = appendPromise;
+      void appendPromise.finally(() => {
+        if (appendInFlightRef.current === appendPromise) appendInFlightRef.current = null;
+      });
     };
     try {
       const pdfContext = pdfMode && !anchor ? await getPDFContext?.(text, requestedPage) : undefined;
@@ -143,6 +219,7 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
             patch((message) => ({ ...message, text: `${message.text}${deltaText || ''}`, thinking: false }));
           }
           if (kind === 'done') {
+            sawDone = true;
             // A local fallback sends its evidence only in the done payload;
             // replay the final text against that late table as well.
             const finalTable = Array.isArray(result.citations) ? result.citations : citationTable;
@@ -167,8 +244,10 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
               thinking: false,
               error: false,
             }));
+            persistCompletedExchange(result.answer || answerText, result.citations || citationTable);
           }
           if (kind === 'error') {
+            sawStreamError = true;
             onStreamCitation?.(null);
             setAnnouncement('La réponse a échoué. Vous pouvez réessayer.');
             emitReaderMetric('assistant', {
@@ -187,9 +266,17 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
           }
         },
       });
+      // Safety net: a stream that ends cleanly without a done event (and
+      // without an error) still has its final answer in the accumulator.
+      // The persisted-id guard keeps this from duplicating the done path.
+      if (!sawDone && !sawStreamError && !controller.signal.aborted) {
+        persistCompletedExchange(answerText, citationTable);
+      }
       patch((message) => (message.pending ? { ...message, pending: false } : message));
     } catch (error) {
       if (error.name === 'AbortError') {
+        // Cancelled exchanges are deliberately not persisted (see
+        // persistCompletedExchange): no partial assistant text is stored.
         onStreamCitation?.(null);
         setAnnouncement('Demande annulée.');
         patch((message) => ({ ...message, text: message.text || 'Demande annulée.', pending: false, thinking: false }));
@@ -211,14 +298,88 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
         }));
       }
     } finally {
+      if (pendingExchangeRef.current?.assistantId === assistantID) {
+        pendingExchangeRef.current = null;
+      }
       if (abortRef.current === controller) {
         abortRef.current = null;
         setBusy(false);
       }
     }
-  }, [busy, document, getPDFContext, messages, onStreamCitation, pdfMode, ready]);
+  }, [authenticated, busy, document, getPDFContext, messages, onStreamCitation, pdfMode, ready, auth.user?.$id, auth.user?.id]);
 
   useImperativeHandle(ref, () => ({ ask }), [ask]);
+
+  const sourcePath = document?.sourcePath || '';
+
+  // Mirror for async completions (the guest flush below) that must
+  // never clobber turns already on screen.
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  // Restore this document's history (account conversation, or the
+  // device cache when signed out / the server refuses) whenever the
+  // document or auth state changes. The token and abort guard any
+  // stale completion after a fast document switch, and restored
+  // messages only fill an empty log — live turns always win.
+  useEffect(() => {
+    sourcePathRef.current = sourcePath;
+    if (!sourcePath) return undefined;
+    const token = historyLoadTokenRef.current + 1;
+    historyLoadTokenRef.current = token;
+    conversationIdRef.current = null;
+    setConfirmClear(false);
+    if (clearConfirmTimerRef.current) {
+      clearTimeout(clearConfirmTimerRef.current);
+      clearConfirmTimerRef.current = null;
+    }
+    const controller = new AbortController();
+    loadHistoryForDocument({ sourcePath, authenticated, signal: controller.signal })
+      .then((restored) => {
+        if (controller.signal.aborted || historyLoadTokenRef.current !== token) return;
+        if (restored.conversationId) conversationIdRef.current = restored.conversationId;
+        if (!restored.messages?.length) return;
+        setMessages((current) => (current.length ? current : restored.messages));
+      })
+      .catch(() => {
+        // History is best-effort: the live conversation still works.
+      });
+    return () => controller.abort();
+  }, [sourcePath, authenticated]);
+
+  // Guest -> authenticated transition (including mounting already
+  // signed in): flush the device cache to the account once. Flushed
+  // turns are already on screen when they came from the cache, so only
+  // the new conversation id is adopted; the server history is reloaded
+  // only while the log is still empty.
+  useEffect(() => {
+    if (!authenticated) {
+      wasAuthenticatedRef.current = false;
+      return undefined;
+    }
+    if (wasAuthenticatedRef.current) return undefined;
+    wasAuthenticatedRef.current = true;
+    const pathAtFlush = sourcePath;
+    let cancelled = false;
+    void (async () => {
+      const flushed = await flushGuestHistory({ userId: auth.user?.id || auth.user?.$id || null }).catch(() => null);
+      if (cancelled || !flushed) return;
+      const flushedId = pathAtFlush ? flushed.conversationsByPath?.[pathAtFlush] : null;
+      if (flushedId && sourcePathRef.current === pathAtFlush) {
+        conversationIdRef.current = flushedId;
+      }
+      if (!pathAtFlush || messagesRef.current.length) return;
+      const restored = await loadHistoryForDocument({ sourcePath: pathAtFlush, authenticated: true })
+        .catch(() => null);
+      if (cancelled || !restored || sourcePathRef.current !== pathAtFlush) return;
+      if (restored.conversationId) conversationIdRef.current = restored.conversationId;
+      if (restored.messages?.length) {
+        setMessages((current) => (current.length ? current : restored.messages));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [authenticated, sourcePath, auth.user]);
 
   // A selection action is delivered as an event, not pulled through a timer.
   // The anchor survives sending because it stays the active session anchor.
@@ -243,13 +404,54 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
     if (open && following && logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [following, messages, open]);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => () => {
+    abortRef.current?.abort();
+    if (clearConfirmTimerRef.current) clearTimeout(clearConfirmTimerRef.current);
+  }, []);
 
   const submitIntent = composerScope === 'selection'
     ? presetIntent || 'explain-selection'
     : composerScope === 'document' && DOCUMENT_PRESET_INTENTS.has(presetIntent)
       ? presetIntent
       : 'explain';
+
+  // Two-step clear: the first click arms the button for 3 seconds, the
+  // second deletes the stored history (server + device cache) and
+  // empties the log. The next exchange starts a fresh conversation.
+  const clearHistory = () => {
+    if (!confirmClear) {
+      setConfirmClear(true);
+      if (clearConfirmTimerRef.current) clearTimeout(clearConfirmTimerRef.current);
+      clearConfirmTimerRef.current = setTimeout(() => setConfirmClear(false), 3000);
+      return;
+    }
+    if (clearConfirmTimerRef.current) {
+      clearTimeout(clearConfirmTimerRef.current);
+      clearConfirmTimerRef.current = null;
+    }
+    setConfirmClear(false);
+    clearGenerationRef.current += 1;
+    const conversationId = conversationIdRef.current;
+    conversationIdRef.current = null;
+    setMessages([]);
+    const sourcePathAtClear = document?.sourcePath || '';
+    const inFlight = appendInFlightRef.current;
+    void (async () => {
+      // Let an append already in flight settle first, then delete by the
+      // id it resolved to — otherwise a late create could resurrect the
+      // just-cleared history on the next load.
+      let targetId = conversationId;
+      if (inFlight) {
+        const settled = await inFlight.catch(() => null);
+        if (settled?.conversationId) targetId = settled.conversationId;
+      }
+      await deleteHistoryForDocument({
+        sourcePath: sourcePathAtClear,
+        authenticated,
+        conversationId: targetId,
+      });
+    })().catch(() => {});
+  };
 
   return (
     <aside id="reader-assistant-panel" className="reader-assistant" hidden={!open} aria-label="Assistant du document">
@@ -259,6 +461,17 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
           <strong>Assistant du document</strong>
           <small>{scopeLabel(scope, ready, pdfMode)}</small>
         </span>
+        {messages.length > 0 && (
+          <button
+            type="button"
+            className="reader-assistant-clear"
+            onClick={clearHistory}
+            aria-label={confirmClear ? 'Confirmer ?' : 'Effacer l’historique de cette conversation'}
+            title={confirmClear ? 'Confirmer ?' : 'Effacer l’historique de cette conversation'}
+          >
+            {confirmClear ? <span>Confirmer ?</span> : <FiTrash2 aria-hidden="true" />}
+          </button>
+        )}
         <button type="button" className="reader-dock-tab" onClick={onShowNotes}>Notes</button>
         <button type="button" className="reader-panel-close" onClick={onClose} aria-label="Fermer l’assistant">
           <FiX aria-hidden="true" />

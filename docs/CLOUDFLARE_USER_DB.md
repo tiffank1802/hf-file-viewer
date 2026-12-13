@@ -57,10 +57,13 @@ one inserted user/profile/favorite/PDF annotation that was deleted again.
   2026-12-13). Legacy Appwrite accounts keep working through the Go
   proxy fallback while their session cookies are Appwrite-issued —
   currently blocked by the Appwrite project pause (see below).
-- Profiles, conversations and messages still live in the Appwrite
-  database `enise_docs`, accessed by the Go API, for legacy accounts.
-  D1-native profiles and annotations live in D1 (`profiles`,
-  `annotations`, `pdf_annotations_v2`).
+- Profiles still live in the Appwrite database `enise_docs`, accessed
+  by the Go API, for legacy accounts. D1-native profiles, annotations
+  (`annotations`, `pdf_annotations_v2`), assistant conversation history
+  (`conversations`, `messages` — saved by the client after each streamed
+  exchange; generation itself stays in Go) and infinite-canvas notes
+  (`canvases`, migration `0006`) live in D1. Legacy Appwrite
+  conversations remain Go/Appwrite-owned until backfilled.
 - Favorites slice implemented in `worker/favorites.js`, wired in
   `worker/index.js`, same JSON contract as Go `/api/favorites*`, rows
   scoped by `user_id` in SQL. **Enabled 2026-12-13**
@@ -119,8 +122,12 @@ checklist below remains the reference for the remaining gaps
   already gone or belongs to someone else. Only the note update `404`s
   on an unknown or foreign row — a deliberate deviation from the Go
   contract, kept because it avoids confirming nothing to other users.
-- Profiles, conversations, messages and annotations still run on
-  Appwrite/Go; only favorites have a Worker/D1 slice.
+- Profiles still run on Appwrite/Go for legacy accounts. Favorites,
+  annotations, conversation history and canvases have Worker/D1 slices
+  for D1 sessions (chat *generation* stays in Go; the client persists
+  completed exchanges to D1 afterwards, and guest exchanges are cached
+  on-device then flushed after login — see `docs/OFFLINE_MUTATION_QUEUE.md`
+  for the analogous queue rules).
 
 ## D1 authentication (enabled 2026-12-13)
 

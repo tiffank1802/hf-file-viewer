@@ -13,6 +13,7 @@ import {
   FiX,
 } from 'react-icons/fi';
 import { hashPDFBytes, pdfReaderUrl } from '../services/reader';
+import { getOrCreateCanvasForDocument } from '../services/canvasesApi.js';
 import { emitRecoEvent } from '../services/recommendationsApi';
 import { normalizeBucketItem } from '../utils/files';
 import { exportPDFAnnotations, geometryLabel } from './pdfGeometry';
@@ -69,6 +70,7 @@ export default function DocumentWorkspace({
   const selectionToolbarRef = useRef(null);
   const recoOpenedPathRef = useRef('');
   const recoProgressRef = useRef({ path: '', at: 0 });
+  const annotateInFlightRef = useRef(false);
   const [sourceRevisionHint, setSourceRevisionHint] = useState('');
   const source = useReaderSource({
     sourcePath: documentFile.path,
@@ -513,6 +515,25 @@ export default function DocumentWorkspace({
     if (window.innerWidth <= 1100) setAssistantOpen(false);
   }, [setSidebarOpen, setSidebarTab, setAssistantOpen]);
 
+  // Annoter entry point: open this document's notes canvas. The canvas
+  // service resolves the server canvas when possible and falls back to
+  // a local one; a local id (or a complete failure) opens
+  // /notes?path=… instead, where the notes app creates the canvas on
+  // open. The in-flight guard absorbs double clicks.
+  const openAnnoter = useCallback(async () => {
+    if (annotateInFlightRef.current || !documentFile.path) return;
+    annotateInFlightRef.current = true;
+    try {
+      const canvas = await getOrCreateCanvasForDocument(documentFile.path).catch(() => null);
+      const target = canvas?.id && !String(canvas.id).startsWith('local-')
+        ? `/notes/${canvas.id}`
+        : `/notes?path=${encodeURIComponent(documentFile.path)}`;
+      window.location.assign(target);
+    } finally {
+      annotateInFlightRef.current = false;
+    }
+  }, [documentFile.path]);
+
   const getPDFContext = useCallback(async (question, forPage) => {
     if (!forPage) return pdfIndex.totalPages ? searchPDFIndex(pdfIndex, question) : undefined;
     if (!currentPdf || forPage > currentPdf.numPages) return undefined;
@@ -584,6 +605,7 @@ export default function DocumentWorkspace({
         onClose={onClose}
         onToggleSidebar={toggleSidebar}
         onToggleAssistant={toggleAssistant}
+        onAnnotate={openAnnoter}
         saveStatus={saveStatus}
       />
 
@@ -685,6 +707,7 @@ export default function DocumentWorkspace({
             sourceRevision: pdfRevision,
           }}
           open={assistantOpen}
+          authenticated={authenticated}
           onShowNotes={showNotes}
           currentPage={session.activePage}
           pdfIndex={pdfIndex}

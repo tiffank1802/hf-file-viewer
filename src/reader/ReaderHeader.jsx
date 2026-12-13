@@ -5,6 +5,7 @@ import {
   FiChevronLeft,
   FiClock,
   FiColumns,
+  FiEdit3,
   FiFileText,
   FiLoader,
   FiMinus,
@@ -31,6 +32,7 @@ export default function ReaderHeader({
   onSelectViewMode,
   onToggleSidebar,
   onToggleAssistant,
+  onAnnotate,
   saveStatus = null,
 }) {
   // Idle (or absent) renders nothing: the pill only appears once the user
@@ -85,6 +87,14 @@ export default function ReaderHeader({
         </span>
       )}
       <div className="reader-header-actions">
+        {onAnnotate && (
+          <button
+            type="button"
+            onClick={onAnnotate}
+            aria-label="Annoter dans mes notes"
+            title="Ouvrir mes notes pour ce document"
+          ><FiEdit3 aria-hidden="true" /><span>Annoter</span></button>
+        )}
         <button
           type="button"
           className={sidebarOpen ? 'active' : ''}

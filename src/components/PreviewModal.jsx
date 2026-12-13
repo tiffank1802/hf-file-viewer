@@ -3,6 +3,7 @@ import {
   FiBookOpen,
   FiCheck,
   FiDownload,
+  FiEdit3,
   FiExternalLink,
   FiHeart,
   FiShare2,
@@ -14,6 +15,7 @@ import { canOpenStructuredReader } from '../reader/route';
 import { pendingAnnotationItems } from '../reader/useReaderAnnotations';
 import { createAnnotation, listPDFAnnotations } from '../services/annotations';
 import { fileProxyUrl, huggingFaceFileUrl, mediaFileUrl } from '../services/api';
+import { getOrCreateCanvasForDocument } from '../services/canvasesApi.js';
 import { enqueueMutation, readPendingMutations, subscribePendingMutations } from '../services/mutationQueue';
 import { fetchPDFRevision, hashPDFBytes } from '../services/reader';
 import { formatBytes, getExtension } from '../utils/files';
@@ -92,6 +94,7 @@ export default function PreviewModal({ file, onClose, favorite, onToggleFavorite
   const [shared, setShared] = useState(false);
   const closeRef = useRef(null);
   const noteAnchorRef = useRef(null);
+  const annoterInFlightRef = useRef(false);
 
   // Persistent in-PDF editing, for the embedded PdfReader branch only (the
   // iframe fallback is the browser's own viewer and cannot be persisted).
@@ -139,6 +142,25 @@ export default function PreviewModal({ file, onClose, favorite, onToggleFavorite
     setNoteAnchor(null);
     setGeometryMode('');
   }, []);
+
+  // Annoter entry point (mirrors DocumentWorkspace): open this
+  // document's notes canvas, resolving the server canvas when
+  // possible. A local id or a failure falls back to /notes?path=…,
+  // where the notes app creates the canvas on open. The in-flight
+  // guard absorbs double clicks.
+  const openAnnoter = useCallback(async () => {
+    if (!pdfPath || annoterInFlightRef.current) return;
+    annoterInFlightRef.current = true;
+    try {
+      const canvas = await getOrCreateCanvasForDocument(pdfPath).catch(() => null);
+      const target = canvas?.id && !String(canvas.id).startsWith('local-')
+        ? `/notes/${canvas.id}`
+        : `/notes?path=${encodeURIComponent(pdfPath)}`;
+      window.location.assign(target);
+    } finally {
+      annoterInFlightRef.current = false;
+    }
+  }, [pdfPath]);
 
   const handleSaveAnnotation = useCallback(async ({ body, color }) => {
     if (!noteAnchor || !sourceRevision || !pdfPath) {
@@ -441,6 +463,14 @@ export default function PreviewModal({ file, onClose, favorite, onToggleFavorite
                   onClick={() => toggleGeometry('ink')}
                 >
                   Tracer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void openAnnoter()}
+                  aria-label="Annoter dans mes notes"
+                  title="Ouvrir mes notes pour ce document"
+                >
+                  <FiEdit3 aria-hidden="true" /> Annoter
                 </button>
                 {saveNotice && (
                   <span className={`pdf-preview-save-notice is-${saveNotice.kind}`} role="status">

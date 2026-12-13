@@ -1,0 +1,794 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FiArrowRight,
+  FiCircle,
+  FiImage,
+  FiMaximize,
+  FiMousePointer,
+  FiMove,
+  FiPenTool,
+  FiSquare,
+  FiTrash2,
+  FiType,
+  FiZoomIn,
+  FiZoomOut,
+} from 'react-icons/fi';
+import {
+  clampZoom,
+  createElement,
+  nextZ,
+  screenToCanvas,
+  sortByZ,
+} from './canvasModel.js';
+
+/**
+ * Infinite-canvas workspace.
+ *
+ * Interaction model:
+ * - World div is transformed with translate(pan) scale(zoom); the dot
+ *   grid is a viewport background whose size/position derive from
+ *   zoom/pan (no backdrop-filter on the world, study §3.2).
+ * - Pan: hand tool, space held, or middle mouse button on the empty
+ *   world. Wheel zooms to the cursor (non-passive listener).
+ * - Pinch: a basic two-pointer gesture (distance ratio zooms around
+ *   the start midpoint's canvas point; midpoint drift pans). It is
+ *   intentionally minimal — no rotation anywhere in this MVP.
+ * - Elements drag by their body, resize by the bottom-right handle
+ *   (min 40), delete with Delete/Backspace or the eraser tool,
+ *   double-click edits text/sticky.
+ *
+ * Props: canvas {id,title,documentPath,elements}, onChange(elements)
+ * (parent applies state immediately and debounces persistence),
+ * onNotice?(message), readOnly?. All rendering is plain React text —
+ * no innerHTML.
+ */
+
+const WORLD_SIZE = 8000;
+const MAX_IMAGE_BYTES = 256 * 1024;
+const SHAPE_KINDS_ORDER = ['rect', 'ellipse', 'arrow'];
+const SHAPE_LABELS = { rect: 'rectangle', ellipse: 'ellipse', arrow: 'flèche' };
+const COLOR_CHOICES = [
+  ['#ffd60a', 'Jaune'],
+  ['#34c759', 'Vert'],
+  ['#0a84ff', 'Bleu'],
+  ['#ff375f', 'Rose'],
+  ['#bf5af2', 'Violet'],
+  ['#8e8e93', 'Gris'],
+];
+
+function withAlpha(hex, alpha) {
+  if (typeof hex !== 'string' || !/^#[0-9a-f]{6}$/i.test(hex)) return hex;
+  const value = Math.round(alpha * 255).toString(16).padStart(2, '0');
+  return `${hex}${value}`;
+}
+
+function positiveMod(value, size) {
+  return ((value % size) + size) % size;
+}
+
+export default function CanvasWorkspace({ canvas, onChange, onNotice, readOnly = false }) {
+  const viewportRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const dragRef = useRef(null);
+  const pointersRef = useRef(new Map());
+  const pinchRef = useRef(null);
+  const panRef = useRef({ x: 32, y: 32 });
+  const zoomRef = useRef(1);
+  const elementsRef = useRef(Array.isArray(canvas?.elements) ? canvas.elements : []);
+
+  const [tool, setTool] = useState('select');
+  const [shapeKind, setShapeKind] = useState('rect');
+  const [color, setColor] = useState(null);
+  const [selectedId, setSelectedId] = useState(null);
+  const [editingId, setEditingId] = useState(null);
+  const [pan, setPan] = useState({ x: 32, y: 32 });
+  const [zoom, setZoom] = useState(1);
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const [panning, setPanning] = useState(false);
+  const [draftPoints, setDraftPoints] = useState(null);
+
+  const canvasId = canvas?.id ?? null;
+  const elements = useMemo(
+    () => (Array.isArray(canvas?.elements) ? canvas.elements : []),
+    [canvas],
+  );
+
+  useEffect(() => {
+    elementsRef.current = elements;
+  }, [elements]);
+
+  const updateElements = useCallback((next) => {
+    elementsRef.current = next;
+    onChange?.(next);
+  }, [onChange]);
+
+  const updateElement = useCallback((id, patch) => {
+    updateElements(elementsRef.current.map((item) => (
+      item.id === id ? { ...item, ...patch } : item
+    )));
+  }, [updateElements]);
+
+  const deleteElement = useCallback((id) => {
+    updateElements(elementsRef.current.filter((item) => item.id !== id));
+    setSelectedId((current) => (current === id ? null : current));
+    setEditingId((current) => (current === id ? null : current));
+  }, [updateElements]);
+
+  // A new canvas starts from a fresh view with nothing selected.
+  useEffect(() => {
+    panRef.current = { x: 32, y: 32 };
+    zoomRef.current = 1;
+    dragRef.current = null;
+    pinchRef.current = null;
+    pointersRef.current.clear();
+    setPan({ x: 32, y: 32 });
+    setZoom(1);
+    setSelectedId(null);
+    setEditingId(null);
+    setDraftPoints(null);
+    setPanning(false);
+  }, [canvasId]);
+
+  const applyView = useCallback((nextPan, nextZoom) => {
+    panRef.current = nextPan;
+    zoomRef.current = nextZoom;
+    setPan(nextPan);
+    setZoom(nextZoom);
+  }, []);
+
+  /** Zoom keeping the canvas point under `screenPoint` fixed on screen. */
+  const zoomAtPoint = useCallback((screenPoint, nextZoom, basePan, baseZoom) => {
+    const fromPan = basePan ?? panRef.current;
+    const fromZoom = baseZoom ?? zoomRef.current;
+    const clamped = clampZoom(nextZoom);
+    const canvasPoint = screenToCanvas(screenPoint, { pan: fromPan, zoom: fromZoom });
+    applyView({
+      x: screenPoint.x - canvasPoint.x * clamped,
+      y: screenPoint.y - canvasPoint.y * clamped,
+    }, clamped);
+  }, [applyView]);
+
+  // Wheel zoom must be non-passive so the page never scrolls instead.
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return undefined;
+    const onWheel = (event) => {
+      event.preventDefault();
+      const rect = viewport.getBoundingClientRect();
+      const screenPoint = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+      const factor = Math.exp(-event.deltaY * 0.0015);
+      zoomAtPoint(screenPoint, zoomRef.current * factor);
+    };
+    viewport.addEventListener('wheel', onWheel, { passive: false });
+    return () => viewport.removeEventListener('wheel', onWheel);
+  }, [zoomAtPoint]);
+
+  useEffect(() => {
+    const isTypingTarget = (target) => target instanceof HTMLElement && (
+      target.matches('input, textarea, select') || target.isContentEditable
+    );
+    const onKeyDown = (event) => {
+      if (event.code === 'Space' && !isTypingTarget(event.target)) {
+        event.preventDefault();
+        setSpaceHeld(true);
+        return;
+      }
+      if (isTypingTarget(event.target) || editingId) return;
+      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedId && !readOnly && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        deleteElement(selectedId);
+        return;
+      }
+      if (event.key === 'Escape') {
+        setSelectedId(null);
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === 'v') setTool('select');
+      else if (key === 'h') setTool('hand');
+      else if (key === 't' && !readOnly) setTool('text');
+      else if (key === 'd' && !readOnly) setTool('ink');
+    };
+    const onKeyUp = (event) => {
+      if (event.code === 'Space') setSpaceHeld(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [deleteElement, editingId, readOnly, selectedId]);
+
+  function viewportPoint(event) {
+    const rect = viewportRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  }
+
+  function canvasCenterPoint() {
+    const rect = viewportRef.current?.getBoundingClientRect();
+    const screenPoint = rect
+      ? { x: rect.width / 2, y: rect.height / 2 }
+      : { x: 0, y: 0 };
+    return screenToCanvas(screenPoint, { pan: panRef.current, zoom: zoomRef.current });
+  }
+
+  function capturePointer(event, target = event.currentTarget) {
+    try {
+      target?.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Pointer already released; drag tracking simply ends sooner.
+    }
+  }
+
+  function beginPinch() {
+    const points = [...pointersRef.current.values()];
+    const center = {
+      x: (points[0].x + points[1].x) / 2,
+      y: (points[0].y + points[1].y) / 2,
+    };
+    pinchRef.current = {
+      startDistance: Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y) || 1,
+      startZoom: zoomRef.current,
+      startPan: { ...panRef.current },
+      centerCanvas: screenToCanvas(center, { pan: panRef.current, zoom: zoomRef.current }),
+    };
+    dragRef.current = null;
+    setDraftPoints(null);
+    setPanning(false);
+  }
+
+  function updatePinch() {
+    const pinch = pinchRef.current;
+    const points = [...pointersRef.current.values()];
+    if (!pinch || points.length < 2) return;
+    const center = {
+      x: (points[0].x + points[1].x) / 2,
+      y: (points[0].y + points[1].y) / 2,
+    };
+    const distance = Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y) || 1;
+    const nextZoom = clampZoom(pinch.startZoom * (distance / pinch.startDistance));
+    applyView({
+      x: center.x - pinch.centerCanvas.x * nextZoom,
+      y: center.y - pinch.centerCanvas.y * nextZoom,
+    }, nextZoom);
+  }
+
+  function onViewportPointerDown(event) {
+    const screenPoint = viewportPoint(event);
+    pointersRef.current.set(event.pointerId, screenPoint);
+    if (pointersRef.current.size >= 2) {
+      event.preventDefault();
+      capturePointer(event);
+      beginPinch();
+      return;
+    }
+
+    const wantsPan = event.button === 1 || tool === 'hand' || spaceHeld;
+    if (wantsPan) {
+      dragRef.current = {
+        kind: 'pan',
+        pointerId: event.pointerId,
+        startScreen: screenPoint,
+        startPan: { ...panRef.current },
+      };
+      setPanning(true);
+      capturePointer(event);
+      return;
+    }
+    if (readOnly) return;
+
+    const canvasPoint = screenToCanvas(screenPoint, { pan: panRef.current, zoom: zoomRef.current });
+
+    if (tool === 'ink') {
+      const points = [{ x: canvasPoint.x, y: canvasPoint.y }];
+      dragRef.current = { kind: 'ink', pointerId: event.pointerId, points };
+      setDraftPoints(points);
+      capturePointer(event);
+      return;
+    }
+
+    if (tool === 'text' || tool === 'sticky' || tool === 'shape') {
+      const element = createElement(tool, canvasPoint, {
+        z: nextZ(elementsRef.current),
+        ...(color ? { color } : {}),
+        ...(tool === 'shape' ? { shapeKind } : {}),
+      });
+      updateElements([...elementsRef.current, element]);
+      setSelectedId(element.id);
+      setTool('select');
+      if (tool === 'text' || tool === 'sticky') setEditingId(element.id);
+      return;
+    }
+
+    // Select tool on empty world: plain click deselects.
+    setSelectedId(null);
+  }
+
+  function onElementPointerDown(event, element) {
+    if (readOnly) return;
+    // Hand tool / space pan even when the gesture starts on an element:
+    // let the viewport handler own it (it also registers the pointer
+    // for pinch tracking).
+    if (tool === 'hand' || spaceHeld) return;
+    pointersRef.current.set(event.pointerId, viewportPoint(event));
+    event.stopPropagation();
+    if (pointersRef.current.size >= 2) {
+      event.preventDefault();
+      capturePointer(event);
+      beginPinch();
+      return;
+    }
+    setSelectedId(element.id);
+    if (tool === 'eraser') {
+      deleteElement(element.id);
+      return;
+    }
+    // Creation/drawing tools only place new content on the empty world.
+    if (tool !== 'select') return;
+    if (editingId === element.id) return;
+    dragRef.current = {
+      kind: 'move',
+      pointerId: event.pointerId,
+      id: element.id,
+      startScreen: viewportPoint(event),
+      origX: element.x,
+      origY: element.y,
+    };
+    capturePointer(event);
+  }
+
+  function onResizePointerDown(event, element) {
+    if (readOnly) return;
+    pointersRef.current.set(event.pointerId, viewportPoint(event));
+    event.stopPropagation();
+    event.preventDefault();
+    if (pointersRef.current.size >= 2) {
+      capturePointer(event);
+      beginPinch();
+      return;
+    }
+    setSelectedId(element.id);
+    dragRef.current = {
+      kind: 'resize',
+      pointerId: event.pointerId,
+      id: element.id,
+      startScreen: viewportPoint(event),
+      origW: element.w,
+      origH: element.h,
+    };
+    capturePointer(event);
+  }
+
+  function onViewportPointerMove(event) {
+    const screenPoint = viewportPoint(event);
+    if (pointersRef.current.has(event.pointerId)) {
+      pointersRef.current.set(event.pointerId, screenPoint);
+    }
+    if (pinchRef.current && pointersRef.current.size >= 2) {
+      updatePinch();
+      return;
+    }
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+
+    if (drag.kind === 'pan') {
+      applyView({
+        x: drag.startPan.x + (screenPoint.x - drag.startScreen.x),
+        y: drag.startPan.y + (screenPoint.y - drag.startScreen.y),
+      }, zoomRef.current);
+      return;
+    }
+    if (drag.kind === 'move') {
+      const zoomNow = zoomRef.current;
+      updateElement(drag.id, {
+        x: drag.origX + (screenPoint.x - drag.startScreen.x) / zoomNow,
+        y: drag.origY + (screenPoint.y - drag.startScreen.y) / zoomNow,
+      });
+      return;
+    }
+    if (drag.kind === 'resize') {
+      const zoomNow = zoomRef.current;
+      updateElement(drag.id, {
+        w: Math.max(40, drag.origW + (screenPoint.x - drag.startScreen.x) / zoomNow),
+        h: Math.max(40, drag.origH + (screenPoint.y - drag.startScreen.y) / zoomNow),
+      });
+      return;
+    }
+    if (drag.kind === 'ink') {
+      const point = screenToCanvas(screenPoint, { pan: panRef.current, zoom: zoomRef.current });
+      const last = drag.points.at(-1);
+      if (!last || Math.hypot(point.x - last.x, point.y - last.y) > 2) {
+        drag.points = [...drag.points, { x: point.x, y: point.y }];
+        setDraftPoints(drag.points);
+      }
+    }
+  }
+
+  function endPointer(event) {
+    pointersRef.current.delete(event.pointerId);
+    if (pinchRef.current) {
+      if (pointersRef.current.size < 2) pinchRef.current = null;
+      return;
+    }
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    if (drag.kind === 'pan') setPanning(false);
+    if (drag.kind === 'ink') {
+      setDraftPoints(null);
+      if (drag.points.length >= 2 && !readOnly) {
+        const element = createElement('ink', drag.points[0], {
+          points: drag.points,
+          z: nextZ(elementsRef.current),
+          ...(color ? { color } : {}),
+        });
+        updateElements([...elementsRef.current, element]);
+        setSelectedId(element.id);
+      }
+    }
+  }
+
+  function onElementDoubleClick(event, element) {
+    if (readOnly) return;
+    if (element.type !== 'text' && element.type !== 'sticky') return;
+    event.stopPropagation();
+    setSelectedId(element.id);
+    setTool('select');
+    setEditingId(element.id);
+  }
+
+  function onTextChange(element, text) {
+    updateElement(element.id, { text });
+  }
+
+  function handleImageFile(event) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || readOnly) return;
+    const center = canvasCenterPoint();
+    if (file.size >= MAX_IMAGE_BYTES) {
+      const element = createElement('text', center, {
+        z: nextZ(elementsRef.current),
+        text: 'Image trop volumineuse',
+      });
+      updateElements([...elementsRef.current, element]);
+      setSelectedId(element.id);
+      onNotice?.('Image trop volumineuse : 256 Ko maximum. Une note a été ajoutée à la place.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const element = createElement('image', {
+        x: center.x - 110,
+        y: center.y - 80,
+      }, {
+        z: nextZ(elementsRef.current),
+        src: String(reader.result || ''),
+      });
+      updateElements([...elementsRef.current, element]);
+      setSelectedId(element.id);
+      setTool('select');
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function pickColor(nextColor) {
+    setColor(nextColor);
+    if (readOnly || !selectedId) return;
+    updateElement(selectedId, { color: nextColor });
+  }
+
+  function activateShapeTool() {
+    if (tool === 'shape') {
+      const index = SHAPE_KINDS_ORDER.indexOf(shapeKind);
+      setShapeKind(SHAPE_KINDS_ORDER[(index + 1) % SHAPE_KINDS_ORDER.length]);
+    } else {
+      setTool('shape');
+    }
+  }
+
+  const zoomByFactor = useCallback((factor) => {
+    const rect = viewportRef.current?.getBoundingClientRect();
+    const center = rect ? { x: rect.width / 2, y: rect.height / 2 } : { x: 0, y: 0 };
+    zoomAtPoint(center, zoomRef.current * factor);
+  }, [zoomAtPoint]);
+
+  const resetView = useCallback(() => {
+    applyView({ x: 32, y: 32 }, 1);
+  }, [applyView]);
+
+  const openImagePicker = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
+
+  const handleZoom100 = useCallback(() => {
+    zoomByFactor(1 / zoomRef.current);
+  }, [zoomByFactor]);
+
+  const selectedElement = elements.find((item) => item.id === selectedId) ?? null;
+  const activeColor = selectedElement?.color ?? color;
+  const gridStep = Math.max(24 * zoom, 1);
+  const inkStroke = color || '#14251f';
+  const sorted = sortByZ(elements);
+
+  function renderElementBody(element) {
+    const isEditing = editingId === element.id && !readOnly;
+    if (element.type === 'text' || element.type === 'sticky') {
+      if (isEditing) {
+        return (
+          <textarea
+            className="notes-element-textarea"
+            value={element.text || ''}
+            placeholder="Écrire…"
+            aria-label={element.type === 'sticky' ? 'Contenu du post-it' : 'Contenu du texte'}
+            autoFocus
+            onChange={(event) => onTextChange(element, event.target.value)}
+            onPointerDown={(event) => event.stopPropagation()}
+            onBlur={() => setEditingId(null)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') event.currentTarget.blur();
+            }}
+          />
+        );
+      }
+      return (
+        <div className="notes-element-text">
+          {element.text || <span className="notes-element-placeholder">Texte…</span>}
+        </div>
+      );
+    }
+    if (element.type === 'shape' && element.shapeKind === 'arrow') {
+      const stroke = element.color || '#0a84ff';
+      const midY = Math.max(element.h / 2, 1);
+      return (
+        <svg
+          className="notes-shape-arrow"
+          width="100%"
+          height="100%"
+          viewBox={`0 0 ${Math.max(element.w, 1)} ${Math.max(element.h, 1)}`}
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <line x1="4" y1={midY} x2={Math.max(element.w - 14, 5)} y2={midY} stroke={stroke} strokeWidth="3" strokeLinecap="round" />
+          <polyline
+            points={`${Math.max(element.w - 16, 4)},${Math.max(midY - 8, 1)} ${Math.max(element.w - 2, 6)},${midY} ${Math.max(element.w - 16, 4)},${Math.min(midY + 8, Math.max(element.h - 1, 2))}`}
+            fill="none"
+            stroke={stroke}
+            strokeWidth="3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    }
+    if (element.type === 'shape') {
+      return null;
+    }
+    if (element.type === 'image') {
+      return (
+        <figure className="notes-element-figure">
+          {element.src ? <img src={element.src} alt={element.caption || ''} draggable={false} /> : null}
+          {element.caption ? <figcaption>{element.caption}</figcaption> : null}
+        </figure>
+      );
+    }
+    return null;
+  }
+
+  function elementStyle(element) {
+    const style = {
+      left: element.x,
+      top: element.y,
+      width: Math.max(element.w || 0, element.type === 'ink' ? 0 : 1),
+      height: Math.max(element.h || 0, element.type === 'ink' ? 0 : 1),
+      zIndex: element.z || 0,
+    };
+    if (element.type === 'sticky') {
+      style.backgroundColor = element.color || '#ffd60a';
+    }
+    if (element.type === 'text' && element.color) {
+      style.color = element.color;
+    }
+    if (element.type === 'shape' && element.shapeKind !== 'arrow') {
+      const stroke = element.color || '#0a84ff';
+      style.border = `2px solid ${stroke}`;
+      style.backgroundColor = withAlpha(stroke, 0.18);
+    }
+    return style;
+  }
+
+  const ShapeIcon = shapeKind === 'ellipse' ? FiCircle : shapeKind === 'arrow' ? FiArrowRight : FiSquare;
+
+  return (
+    <div className="notes-canvas-shell">
+      <div
+        ref={viewportRef}
+        className="notes-canvas-viewport"
+        role="region"
+        aria-label="Canvas de notes"
+        data-tool={tool}
+        data-panning={panning || undefined}
+        onPointerDown={onViewportPointerDown}
+        onPointerMove={onViewportPointerMove}
+        onPointerUp={endPointer}
+        onPointerCancel={endPointer}
+        style={{
+          backgroundImage: 'radial-gradient(circle, var(--notes-dot, rgba(20, 37, 31, 0.18)) 1px, transparent 1.5px)',
+          backgroundSize: `${gridStep}px ${gridStep}px`,
+          backgroundPosition: `${positiveMod(pan.x, gridStep)}px ${positiveMod(pan.y, gridStep)}px`,
+        }}
+      >
+        <div
+          className="notes-world"
+          style={{
+            width: WORLD_SIZE,
+            height: WORLD_SIZE,
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+          }}
+        >
+          <svg
+            className="notes-ink-layer"
+            width={WORLD_SIZE}
+            height={WORLD_SIZE}
+            viewBox={`0 0 ${WORLD_SIZE} ${WORLD_SIZE}`}
+            aria-hidden="true"
+          >
+            {sorted.filter((element) => element.type === 'ink').map((element) => {
+              const points = Array.isArray(element.points) ? element.points : [];
+              const isSelected = selectedId === element.id;
+              return (
+                <g key={element.id}>
+                  <polyline
+                    points={points.map((point) => `${point.x},${point.y}`).join(' ')}
+                    fill="none"
+                    stroke={element.color || '#14251f'}
+                    strokeWidth={isSelected ? 4 : 3}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={{ pointerEvents: 'stroke', cursor: readOnly ? 'default' : 'pointer' }}
+                    onPointerDown={(event) => onElementPointerDown(event, element)}
+                  />
+                  {points.length === 1 ? (
+                    <circle cx={points[0].x} cy={points[0].y} r={2} fill={element.color || '#14251f'} />
+                  ) : null}
+                </g>
+              );
+            })}
+            {draftPoints && draftPoints.length > 0 ? (
+              <polyline
+                points={draftPoints.map((point) => `${point.x},${point.y}`).join(' ')}
+                fill="none"
+                stroke={inkStroke}
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            ) : null}
+          </svg>
+
+          {sorted.filter((element) => element.type !== 'ink').map((element) => {
+            const isSelected = selectedId === element.id;
+            const className = [
+              'notes-element',
+              `notes-element--${element.type}`,
+              element.type === 'shape' ? `notes-element--shape-${element.shapeKind || 'rect'}` : '',
+              isSelected ? 'is-selected' : '',
+            ].filter(Boolean).join(' ');
+            return (
+              <div
+                key={element.id}
+                className={className}
+                style={elementStyle(element)}
+                onPointerDown={(event) => onElementPointerDown(event, element)}
+                onDoubleClick={(event) => onElementDoubleClick(event, element)}
+              >
+                {renderElementBody(element)}
+                {isSelected && !readOnly ? (
+                  <button
+                    type="button"
+                    className="notes-resize-handle"
+                    aria-label="Redimensionner l’élément"
+                    title="Redimensionner"
+                    onPointerDown={(event) => onResizePointerDown(event, element)}
+                    onClick={(event) => event.stopPropagation()}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                  />
+                ) : null}
+              </div>
+            );
+          })}
+
+          {selectedElement?.type === 'ink' ? (
+            <div
+              className="notes-ink-selection"
+              aria-hidden="true"
+              style={{
+                left: selectedElement.x,
+                top: selectedElement.y,
+                width: Math.max(selectedElement.w, 1),
+                height: Math.max(selectedElement.h, 1),
+                zIndex: (selectedElement.z || 0) + 1,
+              }}
+            />
+          ) : null}
+        </div>
+      </div>
+
+      <div className="notes-toolbar" role="toolbar" aria-label="Outils de notes">
+        <button type="button" className="notes-tool-button" aria-pressed={tool === 'select'} aria-label="Sélection" title="Sélection" onClick={() => setTool('select')}>
+          <FiMousePointer aria-hidden="true" />
+        </button>
+        <button type="button" className="notes-tool-button" aria-pressed={tool === 'hand'} aria-label="Déplacer" title="Déplacer" onClick={() => setTool('hand')}>
+          <FiMove aria-hidden="true" />
+        </button>
+        <button type="button" className="notes-tool-button" aria-pressed={tool === 'text'} aria-label="Texte" title="Texte" disabled={readOnly} onClick={() => setTool('text')}>
+          <FiType aria-hidden="true" />
+        </button>
+        <button type="button" className="notes-tool-button" aria-pressed={tool === 'sticky'} aria-label="Post-it" title="Post-it" disabled={readOnly} onClick={() => setTool('sticky')}>
+          <FiSquare aria-hidden="true" />
+        </button>
+        <button type="button" className="notes-tool-button" aria-pressed={tool === 'shape'} aria-label={`Forme : ${SHAPE_LABELS[shapeKind]}`} title={`Forme : ${SHAPE_LABELS[shapeKind]}`} disabled={readOnly} onClick={activateShapeTool}>
+          <ShapeIcon aria-hidden="true" />
+        </button>
+        <button type="button" className="notes-tool-button" aria-pressed={tool === 'ink'} aria-label="Dessin" title="Dessin" disabled={readOnly} onClick={() => setTool('ink')}>
+          <FiPenTool aria-hidden="true" />
+        </button>
+        <button type="button" className="notes-tool-button" aria-label="Image" title="Image" disabled={readOnly} onClick={openImagePicker}>
+          <FiImage aria-hidden="true" />
+        </button>
+        <button type="button" className="notes-tool-button" aria-pressed={tool === 'eraser'} aria-label="Gomme" title="Gomme" disabled={readOnly} onClick={() => setTool('eraser')}>
+          <FiTrash2 aria-hidden="true" />
+        </button>
+        <div className="notes-palette" role="group" aria-label="Couleurs">
+          {COLOR_CHOICES.map(([value, name]) => (
+            <button
+              key={value}
+              type="button"
+              className="notes-color-dot"
+              style={{ backgroundColor: value }}
+              aria-label={name}
+              aria-pressed={activeColor === value}
+              title={name}
+              disabled={readOnly}
+              onClick={() => pickColor(value)}
+            />
+          ))}
+        </div>
+      </div>
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="notes-file-input"
+        aria-hidden="true"
+        tabIndex={-1}
+        onChange={handleImageFile}
+      />
+
+      <div className="notes-zoom-controls" aria-label="Zoom du canvas">
+        <button type="button" aria-label="Zoomer moins" title="Zoomer moins" onClick={() => zoomByFactor(1 / 1.2)}>
+          <FiZoomOut aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="notes-zoom-level"
+          aria-label="Zoom à 100 %"
+          title="Zoom à 100 %"
+          onClick={handleZoom100}
+        >
+          {Math.round(zoom * 100)} %
+        </button>
+        <button type="button" aria-label="Zoomer plus" title="Zoomer plus" onClick={() => zoomByFactor(1.2)}>
+          <FiZoomIn aria-hidden="true" />
+        </button>
+        <button type="button" aria-label="Réinitialiser la vue" title="Réinitialiser la vue" onClick={resetView}>
+          <FiMaximize aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+}
