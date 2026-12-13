@@ -474,3 +474,70 @@ jobs:
     uses: ./.github/workflows/verify-v110-finder.yml
     with:
       release_tag: v1.1.0-test.5
+
+  # ---------------------------------------------------------------------------
+  # 6. Rafraîchit les assets de la release "Latest" (v1.0.0) servie par le
+  #    site (releases/latest/download) à chaque push validé sur master :
+  #    les téléchargements du site pointent donc toujours sur le build
+  #    courant. Les pré-releases test.* restent inchangées.
+  # ---------------------------------------------------------------------------
+  update-latest-release:
+    name: Update latest release assets (v1.0.0)
+    needs: [build-macos, build-ios, build-android, build-windows, build-linux]
+    if: >-
+      github.repository == 'tiffank1802/hf-file-viewer' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/master'
+    concurrency:
+      group: update-latest-release
+      cancel-in-progress: true
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Download native build artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: collected-artifacts
+          pattern: enise-docs-*
+          merge-multiple: true
+
+      - name: Prepare stable filenames and checksums
+        run: node scripts/prepare-app-release.mjs collected-artifacts release-assets
+
+      - name: Add Linux downloads and signed update feed when signatures exist
+        run: |
+          if [ -s collected-artifacts/ENISE-Docs-macos-universal.app.tar.gz.sig ] \
+            && [ -s collected-artifacts/ENISE-Docs-windows-x64-setup.exe.sig ] \
+            && [ -s collected-artifacts/ENISE-Docs-windows-x64.msi.sig ] \
+            && [ -s collected-artifacts/ENISE-Docs-linux-x64.AppImage.sig ]; then
+            node scripts/prepare-updater-manifest.mjs collected-artifacts release-assets v1.0.0
+          else
+            echo "::warning::Signatures absentes : latest.json non régénéré (assets + SHA256SUMS uniquement)."
+            for f in ENISE-Docs-linux-x64.AppImage ENISE-Docs-linux-x64.deb; do
+              test -s "collected-artifacts/$f" || { echo "::error::Artefact Linux manquant : $f"; exit 1; }
+              cp "collected-artifacts/$f" "release-assets/$f"
+              sha256sum "collected-artifacts/$f" | sed "s|collected-artifacts/||" >> release-assets/SHA256SUMS.txt
+            done
+          fi
+          ls -lh release-assets/
+
+      - name: Refresh v1.0.0 release assets from this build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload v1.0.0 release-assets/* --clobber
+          gh release view v1.0.0 --json body -q .body > /tmp/release-body.md
+          printf '\n\nDernière mise à jour automatique : build %s (%s) depuis master.\n' "${GITHUB_SHA}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> /tmp/release-body.md
+          gh release edit v1.0.0 --notes-file /tmp/release-body.md
+          gh release view v1.0.0 --json tagName,assets -q '.tagName, (.assets[] | .name)'
