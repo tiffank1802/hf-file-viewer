@@ -9,7 +9,8 @@
 // public-shape style of worker/favorites.js.
 //
 // A canvas is one user's private infinite-canvas note: a title, an
-// optional document it annotates, and a JSON array of elements
+// optional document it annotates, a page background and a section
+// label (migration 0007), and a JSON array of elements
 // (id/type/x/y required, w/h optional). Elements are stored opaque
 // beyond that shape check — the canvas UI owns their semantics.
 
@@ -20,6 +21,10 @@ const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB streamed cap (PUT elements)
 const MAX_ELEMENTS = 500;
 const MAX_ELEMENTS_JSON_CHARS = 512000;
 const MAX_TITLE_RUNES = 160;
+const MAX_SECTION_RUNES = 160;
+const CANVAS_BACKGROUNDS = ['blank', 'dots', 'grid', 'lines'];
+const DEFAULT_BACKGROUND = 'dots';
+const DEFAULT_SECTION = 'Notes';
 const MAX_DOCUMENT_PATH_RUNES = 1500; // catalog.MaxPathLength
 const TAURI_ORIGINS = new Set([
   'tauri://localhost',
@@ -36,9 +41,11 @@ const NO_SESSION_MESSAGE = 'Connecte-toi pour utiliser tes notes.';
 const EXPIRED_MESSAGE = 'Session expirée. Reconnecte-toi.';
 const INVALID_CANVAS_MESSAGE = 'Canvas invalide.';
 const TOO_LARGE_MESSAGE = 'Canvas trop volumineux.';
+const INVALID_BACKGROUND_MESSAGE = 'Fond de page invalide.';
+const INVALID_SECTION_MESSAGE = 'Section invalide.';
 
-const CANVAS_COLUMNS_SUMMARY = 'id,title,document_path,created_at,updated_at';
-const CANVAS_COLUMNS_FULL = 'id,title,document_path,elements_json,created_at,updated_at';
+const CANVAS_COLUMNS_SUMMARY = 'id,title,document_path,background,section,created_at,updated_at';
+const CANVAS_COLUMNS_FULL = 'id,title,document_path,background,section,elements_json,created_at,updated_at';
 // The list never selects elements_json, so a summary row cannot leak
 // a canvas payload into list responses even if handlers change.
 const SQL_LIST =
@@ -46,11 +53,7 @@ const SQL_LIST =
 const SQL_SELECT_BY_ID =
   `SELECT ${CANVAS_COLUMNS_FULL} FROM canvases WHERE id=? AND user_id=? LIMIT 1`;
 const SQL_INSERT =
-  'INSERT INTO canvases (id,user_id,title,document_path,elements_json) VALUES (?,?,?,?,?)';
-const SQL_UPDATE_WITH_TITLE =
-  'UPDATE canvases SET title=?, elements_json=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=?';
-const SQL_UPDATE_WITHOUT_TITLE =
-  'UPDATE canvases SET elements_json=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=?';
+  'INSERT INTO canvases (id,user_id,title,document_path,elements_json,background,section) VALUES (?,?,?,?,?,?,?)';
 const SQL_DELETE = 'DELETE FROM canvases WHERE id=? AND user_id=?';
 
 /** Expected, safe-to-echo failures. Only instances cross to the client. */
@@ -163,10 +166,12 @@ async function handleCreate(request, ctx) {
   const body = await readJsonBody(request);
   const title = clip(asString(body.title), MAX_TITLE_RUNES);
   const documentPath = clip(asString(body.documentPath), MAX_DOCUMENT_PATH_RUNES);
+  const background = validatedBackground(body).value ?? DEFAULT_BACKGROUND;
+  const section = validatedSection(body).value ?? DEFAULT_SECTION;
 
   const id = String(ctx.randomId());
   await runWrite(
-    ctx.db.prepare(SQL_INSERT).bind(id, auth.userId, title, documentPath, '[]'),
+    ctx.db.prepare(SQL_INSERT).bind(id, auth.userId, title, documentPath, '[]', background, section),
     ctx.pathname,
   );
   const created = await selectOne(ctx.db, SQL_SELECT_BY_ID, [id, auth.userId], ctx.pathname);
@@ -189,8 +194,10 @@ async function handleGet(request, ctx, id) {
 /**
  * Validates the whole elements payload before touching the row
  * (shape/count first, then the serialized size): a rejected PUT
- * leaves the stored canvas byte-identical. Title updates only when
- * the field is present (clipped to 160 runes, empty included);
+ * leaves the stored canvas byte-identical. Elements stay required.
+ * Title, background and section update only when the field is
+ * present (title clipped to 160 runes, empty included; background
+ * must be a known enum; section trimmed/clipped, empty -> 'Notes');
  * documentPath is never rewritten by PUT.
  */
 async function handleUpdate(request, ctx, id) {
@@ -201,25 +208,67 @@ async function handleUpdate(request, ctx, id) {
   const elementsJson = validateElements(body.elements);
   const hasTitle = Object.prototype.hasOwnProperty.call(body, 'title');
   const title = hasTitle ? clip(asString(body.title), MAX_TITLE_RUNES) : null;
+  const background = validatedBackground(body);
+  const section = validatedSection(body);
 
   const existing = await selectOne(ctx.db, SQL_SELECT_BY_ID, [id, auth.userId], ctx.pathname);
   if (!existing) throw httpError(404, NOT_FOUND_MESSAGE);
 
+  const sets = [];
+  const params = [];
   if (hasTitle) {
-    await runWrite(
-      ctx.db.prepare(SQL_UPDATE_WITH_TITLE).bind(title, elementsJson, id, auth.userId),
-      ctx.pathname,
-    );
-  } else {
-    await runWrite(
-      ctx.db.prepare(SQL_UPDATE_WITHOUT_TITLE).bind(elementsJson, id, auth.userId),
-      ctx.pathname,
-    );
+    sets.push('title=?');
+    params.push(title);
   }
+  sets.push('elements_json=?');
+  params.push(elementsJson);
+  if (background.present) {
+    sets.push('background=?');
+    params.push(background.value);
+  }
+  if (section.present) {
+    sets.push('section=?');
+    params.push(section.value);
+  }
+  params.push(id, auth.userId);
+  const sql =
+    `UPDATE canvases SET ${sets.join(', ')}, updated_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=?`;
+  await runWrite(ctx.db.prepare(sql).bind(...params), ctx.pathname);
 
   const updated = await selectOne(ctx.db, SQL_SELECT_BY_ID, [id, auth.userId], ctx.pathname);
   if (!updated) throw httpError(503, UNAVAILABLE_MESSAGE);
   return jsonResponse({ ok: true, canvas: publicCanvas(updated, true) });
+}
+
+/**
+ * Background is optional: absent means "not provided" ({present:false});
+ * a provided value must be one of the known page backgrounds.
+ */
+function validatedBackground(body) {
+  if (!Object.prototype.hasOwnProperty.call(body, 'background')) {
+    return { present: false, value: null };
+  }
+  const value = body.background;
+  if (typeof value !== 'string' || !CANVAS_BACKGROUNDS.includes(value)) {
+    throw httpError(400, INVALID_BACKGROUND_MESSAGE);
+  }
+  return { present: true, value };
+}
+
+/**
+ * Section is optional: absent means "not provided" ({present:false});
+ * a provided non-string is a 400, a string is trimmed (Go space) and
+ * clipped to 160 runes, and an empty result falls back to 'Notes'.
+ */
+function validatedSection(body) {
+  if (!Object.prototype.hasOwnProperty.call(body, 'section')) {
+    return { present: false, value: null };
+  }
+  if (typeof body.section !== 'string') {
+    throw httpError(400, INVALID_SECTION_MESSAGE);
+  }
+  const value = clip(body.section, MAX_SECTION_RUNES);
+  return { present: true, value: value || DEFAULT_SECTION };
 }
 
 /**
@@ -297,6 +346,46 @@ function validateElements(elements) {
         if (!point || typeof point !== 'object' || !isFiniteNumber(point.x) || !isFiniteNumber(point.y)) {
           throw httpError(400, INVALID_CANVAS_MESSAGE);
         }
+      }
+    }
+    if (element.inkStyle !== undefined && element.inkStyle !== null
+      && !['pen', 'highlighter'].includes(element.inkStyle)) {
+      throw httpError(400, INVALID_CANVAS_MESSAGE);
+    }
+    if (element.tags !== undefined && element.tags !== null) {
+      if (!Array.isArray(element.tags) || element.tags.length > 10) {
+        throw httpError(400, INVALID_CANVAS_MESSAGE);
+      }
+      for (const tag of element.tags) {
+        if (typeof tag !== 'string' || runeLength(tag) > 32) {
+          throw httpError(400, INVALID_CANVAS_MESSAGE);
+        }
+      }
+    }
+    if (element.type === 'table') {
+      if (!Array.isArray(element.rows) || element.rows.length < 1 || element.rows.length > 20) {
+        throw httpError(400, INVALID_CANVAS_MESSAGE);
+      }
+      for (const row of element.rows) {
+        if (!Array.isArray(row) || row.length < 1 || row.length > 10) {
+          throw httpError(400, INVALID_CANVAS_MESSAGE);
+        }
+        for (const cell of row) {
+          if (typeof cell !== 'string' || runeLength(cell) > 500) {
+            throw httpError(400, INVALID_CANVAS_MESSAGE);
+          }
+        }
+      }
+    }
+    if (element.type === 'link') {
+      if (element.url !== undefined && element.url !== null
+        && (typeof element.url !== 'string' || runeLength(element.url) > 2000
+          || !/^(https?:\/\/|mailto:)/i.test(element.url))) {
+        throw httpError(400, INVALID_CANVAS_MESSAGE);
+      }
+      if (element.title !== undefined && element.title !== null
+        && (typeof element.title !== 'string' || runeLength(element.title) > 200)) {
+        throw httpError(400, INVALID_CANVAS_MESSAGE);
       }
     }
   }
@@ -458,6 +547,8 @@ function publicCanvas(row, withElements) {
     id: asString(row?.id),
     title: asString(row?.title),
     documentPath: asString(row?.document_path),
+    background: asString(row?.background) || DEFAULT_BACKGROUND,
+    section: asString(row?.section) || DEFAULT_SECTION,
   };
   if (withElements) {
     canvas.elements = parseElements(row?.elements_json);

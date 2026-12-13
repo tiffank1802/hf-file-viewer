@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { isSafeMarkdownUrl, parseMarkdownBlocks, tokenizeInline } from '../src/reader/markdownParse.js';
+import {
+  applyMarkdownWrap,
+  isSafeMarkdownUrl,
+  parseMarkdownBlocks,
+  toggleListPrefix,
+  toggleMarkdownTask,
+  tokenizeInline,
+} from '../src/reader/markdownParse.js';
 
 const text = (value) => ({ type: 'text', value });
+const item = (value) => ({ task: null, inline: [text(value)] });
 
 test('tokenizeInline parses strong, emphasis and code spans', () => {
   assert.deepEqual(tokenizeInline('**bold**'), [
@@ -148,18 +156,20 @@ test('parseMarkdownBlocks parses headings levels 1 to 3 only', () => {
 });
 
 test('parseMarkdownBlocks parses unordered and ordered lists', () => {
+  // List item shape changed in v2: {task: null, inline:[...]} wrappers
+  // replace the former bare token arrays; content is unchanged.
   assert.deepEqual(parseMarkdownBlocks('- one\n- **two**'), [
     {
       type: 'list',
       ordered: false,
       items: [
-        [text('one')],
-        [{ type: 'strong', children: [text('two')] }],
+        item('one'),
+        { task: null, inline: [{ type: 'strong', children: [text('two')] }] },
       ],
     },
   ]);
   assert.deepEqual(parseMarkdownBlocks('1. one\n2. two'), [
-    { type: 'list', ordered: true, items: [[text('one')], [text('two')]] },
+    { type: 'list', ordered: true, items: [item('one'), item('two')] },
   ]);
 });
 
@@ -186,6 +196,135 @@ test('parseMarkdownBlocks parses blockquotes and thematic breaks', () => {
 test('parseMarkdownBlocks stops a paragraph before a following block', () => {
   assert.deepEqual(parseMarkdownBlocks('Intro\n- item'), [
     { type: 'paragraph', inline: [text('Intro')] },
-    { type: 'list', ordered: false, items: [[text('item')]] },
+    { type: 'list', ordered: false, items: [item('item')] },
   ]);
+});
+
+test('parseMarkdownBlocks parses task items (- [ ], - [x], - [X], * [ ])', () => {
+  assert.deepEqual(parseMarkdownBlocks('- [ ] todo\n- [x] done\n- [X] also done\n* [ ] starred'), [
+    {
+      type: 'list',
+      ordered: false,
+      items: [
+        { task: true, checked: false, inline: [text('todo')] },
+        { task: true, checked: true, inline: [text('done')] },
+        { task: true, checked: true, inline: [text('also done')] },
+        { task: true, checked: false, inline: [text('starred')] },
+      ],
+    },
+  ]);
+  // Mixed lists keep the task/null distinction per item, inline parsing
+  // still applies to the task label, and ordered items are never tasks.
+  assert.deepEqual(parseMarkdownBlocks('- plain\n- [ ] **bold** task'), [
+    {
+      type: 'list',
+      ordered: false,
+      items: [
+        item('plain'),
+        { task: true, checked: false, inline: [{ type: 'strong', children: [text('bold')] }, text(' task')] },
+      ],
+    },
+  ]);
+  assert.deepEqual(parseMarkdownBlocks('1. [ ] not a task'), [
+    { type: 'list', ordered: true, items: [{ task: null, inline: [text('[ ] not a task')] }] },
+  ]);
+  assert.deepEqual(parseMarkdownBlocks('- [ ]'), [
+    { type: 'list', ordered: false, items: [{ task: true, checked: false, inline: [] }] },
+  ]);
+});
+
+test('toggleMarkdownTask rewrites the nth task marker only', () => {
+  const source = '- [ ] first\nplain\n- [x] second\n* [X] third';
+  assert.equal(toggleMarkdownTask(source, 0, true), '- [x] first\nplain\n- [x] second\n* [X] third');
+  assert.equal(toggleMarkdownTask(source, 1, false), '- [ ] first\nplain\n- [ ] second\n* [X] third');
+  assert.equal(toggleMarkdownTask(source, 2, false), '- [ ] first\nplain\n- [x] second\n* [ ] third');
+  assert.equal(toggleMarkdownTask(source, 3, true), source, 'out of range is unchanged');
+  assert.equal(toggleMarkdownTask(source, -1, true), source);
+  assert.equal(toggleMarkdownTask(source, 1.5, true), source);
+  assert.equal(toggleMarkdownTask('  - [ ] indented', 0, true), '  - [x] indented');
+  assert.equal(toggleMarkdownTask('no tasks here', 0, true), 'no tasks here');
+  assert.equal(toggleMarkdownTask(null, 0, true), '');
+});
+
+test('applyMarkdownWrap wraps, unwraps and clamps selections', () => {
+  assert.deepEqual(applyMarkdownWrap('say hi there', 4, 6, '**'), {
+    text: 'say **hi** there',
+    selStart: 6,
+    selEnd: 8,
+  });
+  assert.deepEqual(applyMarkdownWrap('say **hi** there', 6, 8, '**'), {
+    text: 'say hi there',
+    selStart: 4,
+    selEnd: 6,
+  });
+  // Selection including the markers unwraps them too.
+  assert.deepEqual(applyMarkdownWrap('say **hi** there', 4, 10, '**'), {
+    text: 'say hi there',
+    selStart: 4,
+    selEnd: 6,
+  });
+  assert.deepEqual(applyMarkdownWrap('hello', -5, 99, '**'), {
+    text: '**hello**',
+    selStart: 2,
+    selEnd: 7,
+  });
+  assert.deepEqual(applyMarkdownWrap('hello', 1, 3, '_'), {
+    text: 'h_el_lo',
+    selStart: 2,
+    selEnd: 4,
+  });
+  // A marker that is only on one side is not an unwrap.
+  assert.deepEqual(applyMarkdownWrap('**hi there', 2, 4, '**'), {
+    text: '****hi** there',
+    selStart: 4,
+    selEnd: 6,
+  });
+  assert.deepEqual(applyMarkdownWrap('hi', 0, 2, ''), { text: 'hi', selStart: 0, selEnd: 2 });
+  assert.deepEqual(applyMarkdownWrap('hi', 5, 1, '*'), {
+    text: 'h*i*',
+    selStart: 2,
+    selEnd: 3,
+  });
+});
+
+test('toggleListPrefix adds/removes the prefix on touched lines', () => {
+  assert.deepEqual(toggleListPrefix('a\nb', 0, 3), {
+    text: '- a\n- b',
+    selStart: 2,
+    selEnd: 7,
+  });
+  assert.deepEqual(toggleListPrefix('- a\n- b', 0, 7), {
+    text: 'a\nb',
+    selStart: 0,
+    selEnd: 3,
+  });
+  assert.deepEqual(toggleListPrefix('- a\nb', 0, 5), {
+    text: 'a\n- b',
+    selStart: 0,
+    selEnd: 5,
+  });
+  // Partial selection on the second line only.
+  assert.deepEqual(toggleListPrefix('a\nb', 2, 3), {
+    text: 'a\n- b',
+    selStart: 4,
+    selEnd: 5,
+  });
+  // Partial selection inside one line: selStart follows the insertion.
+  assert.deepEqual(toggleListPrefix('hello', 2, 5), {
+    text: '- hello',
+    selStart: 4,
+    selEnd: 7,
+  });
+  // Cursor (empty selection) inside the prefix being removed.
+  assert.deepEqual(toggleListPrefix('- hello', 1, 1), {
+    text: 'hello',
+    selStart: 0,
+    selEnd: 0,
+  });
+  // Custom prefix, and indices are clamped.
+  assert.deepEqual(toggleListPrefix('> quote', 0, 99, '> '), {
+    text: 'quote',
+    selStart: 0,
+    selEnd: 5,
+  });
 });

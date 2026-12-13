@@ -20,16 +20,16 @@ function restoreCitationMarkers(value) {
   return String(value || '').replace(SENTINEL_ANYWHERE, '[$1]');
 }
 
-export function MarkdownText({ text, className }) {
+export function MarkdownText({ text, className, onToggleTask }) {
   const blocks = useMemo(() => parseMarkdownBlocks(text || ''), [text]);
   return (
     <div className={className ? `md-body ${className}` : 'md-body'}>
-      {renderBlocks(blocks, null)}
+      {renderBlocks(blocks, null, onToggleTask)}
     </div>
   );
 }
 
-export function AssistantMessageBody({ message, citations, onCitation }) {
+export function AssistantMessageBody({ message, citations, onCitation, onToggleTask }) {
   const rawText = typeof message === 'string'
     ? message
     : message?.text ?? message?.content ?? '';
@@ -61,7 +61,7 @@ export function AssistantMessageBody({ message, citations, onCitation }) {
 
   return (
     <div className="md-body">
-      {renderBlocks(blocks, citationForId)}
+      {renderBlocks(blocks, citationForId, onToggleTask)}
       {citationList.length > 0 && (
         <div className="md-refs">
           {'Références : '}
@@ -109,7 +109,7 @@ function shortText(value) {
   return chars.length <= 48 ? raw : `${chars.slice(0, 47).join('')}…`;
 }
 
-function renderBlocks(blocks, citationForId) {
+function renderBlocks(blocks, citationForId, onToggleTask, taskCounter = { value: 0 }) {
   return blocks.map((block, index) => {
     const key = `block-${index}`;
     switch (block.type) {
@@ -127,11 +127,31 @@ function renderBlocks(blocks, citationForId) {
         const Tag = block.ordered ? 'ol' : 'ul';
         return (
           <Tag key={key} className="md-list">
-            {block.items.map((item, itemIndex) => (
-              <li key={`${key}-${itemIndex}`} className="md-li">
-                {renderInlineTokens(item, citationForId, `${key}-${itemIndex}`)}
-              </li>
-            ))}
+            {block.items.map((item, itemIndex) => {
+              // v2 items are {task, checked?, inline}; tolerate the legacy
+              // bare token-array shape defensively.
+              const isTaskItem = !Array.isArray(item) && item && (item.task === true || item.type === 'task');
+              const inline = Array.isArray(item) ? item : item?.inline;
+              const taskIndex = isTaskItem ? taskCounter.value : null;
+              if (isTaskItem) taskCounter.value += 1;
+              return (
+                <li
+                  key={`${key}-${itemIndex}`}
+                  className={isTaskItem ? 'md-li md-task' : 'md-li'}
+                >
+                  {isTaskItem && (
+                    <input
+                      type="checkbox"
+                      className="md-task-box"
+                      checked={Boolean(item.checked)}
+                      disabled={!onToggleTask}
+                      onChange={(event) => onToggleTask?.(taskIndex, event.target.checked)}
+                    />
+                  )}
+                  {renderInlineTokens(inline, citationForId, `${key}-${itemIndex}`)}
+                </li>
+              );
+            })}
           </Tag>
         );
       }

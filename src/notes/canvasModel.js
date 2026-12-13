@@ -18,8 +18,9 @@ export const MAX_ZOOM = 3;
 export const MAX_ELEMENTS = 500;
 export const MAX_POINTS_PER_INK = 2000;
 
-export const ELEMENT_TYPES = ['text', 'sticky', 'ink', 'shape', 'image', 'pdf-page'];
+export const ELEMENT_TYPES = ['text', 'sticky', 'ink', 'shape', 'image', 'pdf-page', 'table', 'link'];
 export const SHAPE_KINDS = ['rect', 'ellipse', 'arrow'];
+export const INK_STYLES = ['pen', 'highlighter'];
 
 /** PDF page backdrop layout: A4-ish pages stacked vertically on the canvas. */
 export const PDF_PAGE_W = 760;
@@ -151,13 +152,31 @@ const FACTORY_DEFAULTS = {
   ink: { w: 0, h: 0 },
   image: { w: 220, h: 160 },
   'pdf-page': { w: PDF_PAGE_W, h: PDF_PAGE_H },
+  table: { w: 360, h: 140 },
+  link: { w: 280, h: 76 },
 };
+
+function runeLength(value) {
+  return [...String(value ?? '')].length;
+}
+
+function defaultTableRows() {
+  return [['', '', ''], ['', '', '']];
+}
+
+function cloneTableRows(rows) {
+  if (!Array.isArray(rows)) return defaultTableRows();
+  return rows.map((row) => (Array.isArray(row)
+    ? row.map((cell) => (typeof cell === 'string' ? cell : ''))
+    : []));
+}
 
 /**
  * Create a new element of the given type at a canvas point.
  * Unknown types fall back to a text element. `options` may carry
- * {id, z, color, shapeKind, text, src, caption, points} overrides;
- * callers usually pass z from nextZ(elements).
+ * {id, z, color, shapeKind, text, src, caption, points, inkStyle,
+ * rows, url, title} overrides; callers usually pass z from
+ * nextZ(elements).
  */
 export function createElement(type, point = {}, options = {}) {
   const kind = ELEMENT_TYPES.includes(type) ? type : 'text';
@@ -193,6 +212,9 @@ export function createElement(type, point = {}, options = {}) {
       .map((item) => ({ x: item.x, y: item.y }));
     element.points = points;
     element.color = options.color || DEFAULT_INK_COLOR;
+    if (INK_STYLES.includes(options.inkStyle)) {
+      element.inkStyle = options.inkStyle;
+    }
     // Ink geometry is defined by its points: x/y/w/h describe the bbox.
     const box = inkBoundingBox(points);
     element.x = box.x;
@@ -213,6 +235,13 @@ export function createElement(type, point = {}, options = {}) {
     // stripPdfPageImages); the persisted form always carries src: null.
     element.src = typeof options.src === 'string' ? options.src : null;
     element.locked = options.locked != null ? Boolean(options.locked) : true;
+  }
+  if (kind === 'table') {
+    element.rows = cloneTableRows(options.rows);
+  }
+  if (kind === 'link') {
+    element.url = typeof options.url === 'string' ? options.url : 'https://';
+    element.title = typeof options.title === 'string' ? options.title : '';
   }
   return element;
 }
@@ -266,6 +295,46 @@ export function validateElements(elements) {
     for (const field of ['text', 'color', 'src', 'caption']) {
       if (element[field] != null && typeof element[field] !== 'string') {
         errors.push(`${label}: ${field} must be a string`);
+      }
+    }
+    if (element.inkStyle != null && !INK_STYLES.includes(element.inkStyle)) {
+      errors.push(`${label}: unknown inkStyle ${JSON.stringify(element.inkStyle)}`);
+    }
+    if (element.tags != null) {
+      if (!Array.isArray(element.tags) || element.tags.length > 10) {
+        errors.push(`${label}: tags must be an array of at most 10 strings`);
+      } else {
+        element.tags.forEach((tag, tagIndex) => {
+          if (typeof tag !== 'string' || runeLength(tag) > 32) {
+            errors.push(`${label}.tags[${tagIndex}]: tag must be a string of at most 32 characters`);
+          }
+        });
+      }
+    }
+    if (element.type === 'table') {
+      if (!Array.isArray(element.rows) || element.rows.length < 1 || element.rows.length > 20) {
+        errors.push(`${label}: table rows must be an array of 1 to 20 rows`);
+      } else {
+        element.rows.forEach((row, rowIndex) => {
+          if (!Array.isArray(row) || row.length < 1 || row.length > 10) {
+            errors.push(`${label}.rows[${rowIndex}]: row must be an array of 1 to 10 cells`);
+            return;
+          }
+          row.forEach((cell, cellIndex) => {
+            if (typeof cell !== 'string' || runeLength(cell) > 500) {
+              errors.push(`${label}.rows[${rowIndex}][${cellIndex}]: cell must be a string of at most 500 characters`);
+            }
+          });
+        });
+      }
+    }
+    if (element.type === 'link') {
+      // Scheme safety is sanitize's job; the validator only checks shape.
+      if (element.url != null && (typeof element.url !== 'string' || runeLength(element.url) > 2000)) {
+        errors.push(`${label}: url must be a string of at most 2000 characters`);
+      }
+      if (element.title != null && (typeof element.title !== 'string' || runeLength(element.title) > 200)) {
+        errors.push(`${label}: title must be a string of at most 200 characters`);
       }
     }
     if (element.type === 'ink') {
@@ -329,6 +398,36 @@ export function sanitizeElements(elements) {
       next.points = points;
     } else if ('points' in next) {
       delete next.points;
+    }
+    if ('inkStyle' in next && !INK_STYLES.includes(next.inkStyle)) {
+      // 'pen' is the implicit default, so an invalid style is just dropped.
+      delete next.inkStyle;
+    }
+    if ('tags' in next) {
+      if (!Array.isArray(next.tags)) {
+        delete next.tags;
+      } else {
+        next.tags = next.tags
+          .filter((tag) => typeof tag === 'string' && runeLength(tag) <= 32)
+          .slice(0, 10);
+      }
+    }
+    if (next.type === 'table') {
+      const rows = (Array.isArray(next.rows) ? next.rows : [])
+        .filter((row) => Array.isArray(row))
+        .slice(0, 20)
+        .map((row) => row.slice(0, 10).map((cell) => (typeof cell === 'string' ? cell : '')));
+      if (rows.length === 0) continue;
+      next.rows = rows;
+    }
+    if (next.type === 'link') {
+      if ('url' in next
+        && (typeof next.url !== 'string' || !/^(?:https?:\/\/|mailto:)/i.test(next.url))) {
+        delete next.url;
+      }
+      if ('title' in next && typeof next.title !== 'string') {
+        delete next.title;
+      }
     }
     clean.push(next);
   }
@@ -806,4 +905,219 @@ export function serializeCanvas(canvas) {
       element && typeof element === 'object' ? JSON.parse(JSON.stringify(element)) : element
     )),
   };
+}
+
+/**
+ * Hashtags in a text, in order of first appearance, without '#'.
+ * Matches /#([\p{L}\p{N}_-]{1,32})/gu; at most 10 unique tags.
+ */
+export function extractTags(text) {
+  if (typeof text !== 'string') return [];
+  const tags = [];
+  const seen = new Set();
+  for (const match of text.matchAll(/#([\p{L}\p{N}_-]{1,32})/gu)) {
+    const tag = match[1];
+    if (seen.has(tag)) continue;
+    seen.add(tag);
+    tags.push(tag);
+    if (tags.length >= 10) break;
+  }
+  return tags;
+}
+
+/**
+ * Copy of a text/sticky element with `tags` refreshed from its text
+ * (call before save). Other element types are copied unchanged.
+ */
+export function withTags(element) {
+  if (!element || typeof element !== 'object') return element;
+  if (element.type !== 'text' && element.type !== 'sticky') return { ...element };
+  return { ...element, tags: extractTags(element.text || '') };
+}
+
+function idSet(ids) {
+  if (!ids) return new Set();
+  if (ids instanceof Set) return ids;
+  if (typeof ids === 'string') return new Set([ids]);
+  return new Set(ids);
+}
+
+function elementCenter(element, axis) {
+  return axis === 'y'
+    ? finiteOr(element?.y, 0) + finiteOr(element?.h, 0) / 2
+    : finiteOr(element?.x, 0) + finiteOr(element?.w, 0) / 2;
+}
+
+/**
+ * New array with the targeted elements aligned: mode 'left' sets every
+ * targeted x to the smallest targeted x, mode 'top' likewise for y.
+ * Non-targeted elements keep their identity (same references).
+ */
+export function alignElements(elements, ids, mode = 'left') {
+  if (!Array.isArray(elements)) return [];
+  if (mode !== 'left' && mode !== 'top') return [...elements];
+  const targeted = idSet(ids);
+  const field = mode === 'left' ? 'x' : 'y';
+  let min = Infinity;
+  for (const element of elements) {
+    if (!element || !targeted.has(element.id) || !isFiniteNumber(element[field])) continue;
+    min = Math.min(min, element[field]);
+  }
+  if (!Number.isFinite(min)) return [...elements];
+  return elements.map((element) => (
+    element && targeted.has(element.id) && isFiniteNumber(element[field])
+      ? { ...element, [field]: min }
+      : element
+  ));
+}
+
+/**
+ * New array with the targeted elements evenly distributed along `axis`
+ * ('x' by default): targeted centers are spaced between the first and
+ * last targeted centers, in center order. Fewer than 3 targeted
+ * elements is a no-op copy. Non-targeted elements keep their identity.
+ */
+export function distributeElements(elements, ids, axis = 'x') {
+  if (!Array.isArray(elements)) return [];
+  const effectiveAxis = axis === 'y' ? 'y' : 'x';
+  const targeted = idSet(ids);
+  const entries = [];
+  elements.forEach((element, index) => {
+    if (element && targeted.has(element.id)) {
+      entries.push({ element, index, center: elementCenter(element, effectiveAxis) });
+    }
+  });
+  if (entries.length < 3) return [...elements];
+  const sorted = [...entries].sort((a, b) => a.center - b.center || a.index - b.index);
+  const first = sorted[0].center;
+  const last = sorted[sorted.length - 1].center;
+  const step = (last - first) / (sorted.length - 1);
+  const replacementByIndex = new Map();
+  sorted.forEach((entry, rank) => {
+    const center = first + rank * step;
+    const size = effectiveAxis === 'y' ? finiteOr(entry.element.h, 0) : finiteOr(entry.element.w, 0);
+    const position = center - size / 2;
+    replacementByIndex.set(entry.index, effectiveAxis === 'y'
+      ? { ...entry.element, y: position }
+      : { ...entry.element, x: position });
+  });
+  return elements.map((element, index) => replacementByIndex.get(index) ?? element);
+}
+
+/**
+ * Deep copies of the targeted elements (in array order), offset by
+ * (+30, +30), with fresh ids from `makeId()` and z values above the
+ * current maximum. Returns {elements, newIds}: the originals (same
+ * references) followed by the copies.
+ */
+export function duplicateElements(elements, ids, makeId) {
+  if (!Array.isArray(elements)) return { elements: [], newIds: [] };
+  const targeted = idSet(ids);
+  const make = typeof makeId === 'function' ? makeId : generateElementId;
+  let z = nextZ(elements);
+  const copies = [];
+  const newIds = [];
+  for (const element of elements) {
+    if (!element || !targeted.has(element.id)) continue;
+    let copy;
+    try {
+      copy = JSON.parse(JSON.stringify(element));
+    } catch {
+      copy = { ...element };
+    }
+    const id = String(make());
+    copy.id = id;
+    copy.x = finiteOr(copy.x, 0) + 30;
+    copy.y = finiteOr(copy.y, 0) + 30;
+    copy.z = z;
+    z += 1;
+    copies.push(copy);
+    newIds.push(id);
+  }
+  return { elements: [...elements, ...copies], newIds };
+}
+
+/**
+ * Starter layouts built with createElement so the workspace only has
+ * to place them. `idFactory`, when given, supplies the element ids in
+ * creation order. Unknown kinds (and 'blank') give [].
+ */
+export function applyTemplate(kind, { idFactory } = {}) {
+  const makeId = typeof idFactory === 'function' ? idFactory : null;
+  let z = 0;
+  const make = (type, point, options = {}) => {
+    z += 1;
+    return createElement(type, point, {
+      ...options,
+      id: makeId ? makeId() : options.id,
+      z: options.z ?? z,
+    });
+  };
+  const title = (options = {}) => make('text', { x: 80, y: 80 }, { text: 'Titre', ...options });
+
+  switch (kind) {
+    case 'blank':
+      return [];
+    case 'lined': {
+      const elements = [title()];
+      for (let index = 0; index < 6; index += 1) {
+        const line = make('shape', { x: 80, y: 180 + index * 64 }, { shapeKind: 'rect' });
+        line.w = 600;
+        line.h = 2;
+        elements.push(line);
+      }
+      return elements;
+    }
+    case 'cornell': {
+      const heading = title();
+      const divider = make('shape', { x: 280, y: 160 }, { shapeKind: 'rect' });
+      divider.w = 2;
+      divider.h = 600;
+      const cue = make('sticky', { x: 80, y: 160 }, { text: '' });
+      cue.w = 170;
+      const notes = make('text', { x: 300, y: 160 }, { text: '' });
+      notes.w = 420;
+      return [heading, divider, cue, notes];
+    }
+    case 'meeting': {
+      const heading = title();
+      const date = make('text', { x: 80, y: 160 }, { text: '' });
+      const agenda = make('text', { x: 80, y: 220 }, {
+        text: '- [ ] Tâche 1\n- [ ] Tâche 2\n- [ ] Tâche 3',
+      });
+      agenda.w = 420;
+      agenda.h = 120;
+      const notes = make('text', { x: 80, y: 360 }, { text: '' });
+      notes.w = 420;
+      return [heading, date, agenda, notes];
+    }
+    default:
+      return [];
+  }
+}
+
+/**
+ * Ids (in array order) of elements whose text, caption, title
+ * (link.title included) or table cells contain `query`,
+ * case-insensitively. An empty query matches nothing.
+ */
+export function findInCanvas(elements, query) {
+  if (!Array.isArray(elements) || typeof query !== 'string') return [];
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [];
+  const matches = [];
+  for (const element of elements) {
+    if (!element || typeof element !== 'object') continue;
+    const fields = [element.text, element.caption, element.title];
+    if (element.type === 'table' && Array.isArray(element.rows)) {
+      for (const row of element.rows) {
+        if (Array.isArray(row)) fields.push(...row);
+      }
+    }
+    const hit = fields.some(
+      (field) => typeof field === 'string' && field.toLowerCase().includes(needle),
+    );
+    if (hit && element.id != null) matches.push(element.id);
+  }
+  return matches;
 }

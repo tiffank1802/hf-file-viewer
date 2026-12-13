@@ -12,10 +12,17 @@ import {
   PDF_PAGE_GAP,
   PDF_PAGE_H,
   PDF_PAGE_W,
+  SHAPE_KINDS,
+  alignElements,
+  applyTemplate,
   canvasToScreen,
   clampZoom,
   createElement,
   currentPageIndexAtCenter,
+  distributeElements,
+  duplicateElements,
+  extractTags,
+  findInCanvas,
   layoutPdfPages,
   panToCenterElement,
   nextZ,
@@ -28,6 +35,7 @@ import {
   serializeCanvas,
   stripPdfPageImages,
   validateElements,
+  withTags,
 } from '../src/notes/canvasModel.js';
 
 test('clampZoom bounds to [0.25, 3] and falls back to 1 when invalid', () => {
@@ -537,4 +545,286 @@ test('currentPageIndexAtCenter follows the viewport center, nearest page in gaps
   assert.equal(currentPageIndexAtCenter(pages, gapPan, 1, viewport), 1);
   assert.equal(currentPageIndexAtCenter(pages, centered, 1, { w: 0, h: 0 }), null);
   assert.equal(currentPageIndexAtCenter([], centered, 1, viewport), null);
+});
+
+test('v2 factories: table and link defaults, inkStyle option', () => {
+  assert.ok(ELEMENT_TYPES.includes('table'));
+  assert.ok(ELEMENT_TYPES.includes('link'));
+  assert.deepEqual(SHAPE_KINDS, ['rect', 'ellipse', 'arrow']);
+
+  const table = createElement('table', { x: 10, y: 20 }, { z: 9 });
+  assert.equal(table.type, 'table');
+  assert.equal(table.w, 360);
+  assert.equal(table.h, 140);
+  assert.deepEqual(table.rows, [['', '', ''], ['', '', '']]);
+  table.rows[0][0] = 'mutated';
+  const freshTable = createElement('table', { x: 0, y: 0 }, {});
+  assert.equal(freshTable.rows[0][0], '', 'default rows are not shared between elements');
+  const customTable = createElement('table', { x: 0, y: 0 }, { rows: [['a', 42], 'not-a-row'] });
+  assert.deepEqual(customTable.rows, [['a', ''], []]);
+
+  const link = createElement('link', { x: 5, y: 6 }, {});
+  assert.equal(link.w, 280);
+  assert.equal(link.h, 76);
+  assert.equal(link.url, 'https://');
+  assert.equal(link.title, '');
+  const customLink = createElement('link', { x: 0, y: 0 }, { url: 'https://example.test', title: 'Docs' });
+  assert.equal(customLink.url, 'https://example.test');
+  assert.equal(customLink.title, 'Docs');
+
+  const pen = createElement('ink', { x: 0, y: 0 }, {
+    points: [{ x: 0, y: 0 }, { x: 1, y: 1 }],
+    inkStyle: 'highlighter',
+  });
+  assert.equal(pen.inkStyle, 'highlighter');
+  const defaultInk = createElement('ink', { x: 0, y: 0 }, {
+    points: [{ x: 0, y: 0 }, { x: 1, y: 1 }],
+    inkStyle: 'spray',
+  });
+  assert.equal('inkStyle' in defaultInk, false, 'invalid inkStyle is omitted by the factory');
+});
+
+test('validateElements covers table, link, inkStyle and tags', () => {
+  const valid = [
+    createElement('table', { x: 0, y: 0 }, { rows: [['a', 'b'], ['c', 'd']] }),
+    createElement('link', { x: 0, y: 200 }, { url: 'https://example.test', title: 'Docs' }),
+    { ...createElement('ink', { x: 0, y: 0 }, { points: [{ x: 0, y: 0 }, { x: 1, y: 1 }] }), inkStyle: 'pen' },
+    { ...createElement('text', { x: 0, y: 0 }, { text: '#maths' }), tags: ['maths'] },
+  ];
+  assert.deepEqual(validateElements(valid), { ok: true, errors: [] });
+
+  const base = { id: 'x', x: 0, y: 0, w: 100, h: 40, z: 1 };
+  const invalidCases = [
+    { ...base, type: 'table', rows: [] },
+    { ...base, type: 'table', rows: Array.from({ length: 21 }, () => ['a']) },
+    { ...base, type: 'table', rows: [[]] },
+    { ...base, type: 'table', rows: [Array.from({ length: 11 }, () => 'a')] },
+    { ...base, type: 'table', rows: [[42]] },
+    { ...base, type: 'table', rows: [['x'.repeat(501)]] },
+    { ...base, type: 'table' },
+    { ...base, type: 'table', rows: 'nope' },
+    { ...base, type: 'link', url: 42 },
+    { ...base, type: 'link', url: `https://${'x'.repeat(2000)}` },
+    { ...base, type: 'link', url: 'https://example.test', title: 42 },
+    { ...base, type: 'link', url: 'https://example.test', title: 'x'.repeat(201) },
+    { ...base, type: 'ink', points: [{ x: 0, y: 0 }, { x: 1, y: 1 }], inkStyle: 'spray' },
+    { ...base, type: 'text', text: '', tags: 'maths' },
+    { ...base, type: 'text', text: '', tags: Array.from({ length: 11 }, (_, i) => `t${i}`) },
+    { ...base, type: 'text', text: '', tags: [42] },
+    { ...base, type: 'text', text: '', tags: ['x'.repeat(33)] },
+  ];
+  for (const element of invalidCases) {
+    const result = validateElements([element]);
+    assert.equal(result.ok, false, JSON.stringify(element).slice(0, 120));
+    assert.ok(result.errors.length > 0);
+  }
+  // Scheme safety is deferred to sanitize: any string url validates.
+  assert.equal(validateElements([{ ...base, type: 'link', url: 'javascript:alert(1)' }]).ok, true);
+});
+
+test('sanitizeElements coerces table/link/inkStyle/tags', () => {
+  const clean = sanitizeElements([
+    {
+      id: 't1', type: 'table', x: 0, y: 0, w: 360, h: 140,
+      rows: [
+        ['a', 42, null], 'not-a-row', ...Array.from({ length: 25 }, () => ['x', 'y', 'z', 'w', 'v', 'u', 't', 's', 'r', 'q', 'extra']),
+      ],
+    },
+    { id: 't2', type: 'table', x: 0, y: 0, rows: [] },
+    { id: 't3', type: 'table', x: 0, y: 0 },
+    { id: 'l1', type: 'link', x: 0, y: 0, url: 'https://example.test', title: 'Docs' },
+    { id: 'l2', type: 'link', x: 0, y: 0, url: 'javascript:alert(1)', title: 42 },
+    { id: 'l3', type: 'link', x: 0, y: 0, url: 'mailto:someone@example.test', title: 'Mail' },
+    { id: 'l4', type: 'link', x: 0, y: 0, url: 'HTTP://EXAMPLE.TEST', title: '' },
+    { id: 'l5', type: 'link', x: 0, y: 0, url: null, title: null },
+    { id: 'i1', type: 'ink', x: 0, y: 0, points: [{ x: 0, y: 0 }, { x: 1, y: 1 }], inkStyle: 'spray' },
+    { id: 'i2', type: 'ink', x: 0, y: 0, points: [{ x: 0, y: 0 }, { x: 1, y: 1 }], inkStyle: 'highlighter' },
+    { id: 's1', type: 'text', x: 0, y: 0, text: 'hi', tags: ['ok', 42, 'x'.repeat(33), 'fine'] },
+    { id: 's2', type: 'text', x: 0, y: 0, text: 'hi', tags: 'maths' },
+    {
+      id: 's3', type: 'sticky', x: 0, y: 0, text: 'hi',
+      tags: Array.from({ length: 15 }, (_, index) => `t${index}`),
+    },
+    { id: 's4', type: 'text', x: 0, y: 0, text: 'hi', tags: null },
+  ]);
+  const byId = new Map(clean.map((el) => [el.id, el]));
+  assert.deepEqual([...byId.keys()], ['t1', 'l1', 'l2', 'l3', 'l4', 'l5', 'i1', 'i2', 's1', 's2', 's3', 's4']);
+  assert.equal(byId.get('t1').rows.length, 20, 'rows clamped to 20');
+  assert.deepEqual(byId.get('t1').rows[0], ['a', '', '']);
+  assert.equal(byId.get('t1').rows[1].length, 10, 'cells clamped to 10');
+  assert.equal(byId.has('t2'), false, 'empty rows drop the table');
+  assert.equal(byId.has('t3'), false, 'missing rows drop the table');
+  assert.equal(byId.get('l1').url, 'https://example.test');
+  assert.equal('url' in byId.get('l2'), false, 'unsafe scheme deletes url, element kept');
+  assert.equal('title' in byId.get('l2'), false, 'non-string title deleted');
+  assert.equal(byId.get('l3').url, 'mailto:someone@example.test');
+  assert.equal(byId.get('l4').url, 'HTTP://EXAMPLE.TEST');
+  assert.equal('url' in byId.get('l5'), false, 'null url deleted, placeholder kept');
+  assert.equal('title' in byId.get('l5'), false, 'null title deleted');
+  assert.equal('inkStyle' in byId.get('i1'), false, 'invalid inkStyle deleted (pen default)');
+  assert.equal(byId.get('i2').inkStyle, 'highlighter');
+  assert.deepEqual(byId.get('s1').tags, ['ok', 'fine']);
+  assert.equal('tags' in byId.get('s2'), false, 'non-array tags deleted');
+  assert.equal('tags' in byId.get('s4'), false, 'null tags deleted');
+  assert.deepEqual(byId.get('s3').tags, Array.from({ length: 10 }, (_, index) => `t${index}`));
+});
+
+test('extractTags finds unicode hashtags, dedupes in order, caps at 10', () => {
+  assert.deepEqual(extractTags('Révisions #maths et #Physique-2 #maths #révisions_2026'),
+    ['maths', 'Physique-2', 'révisions_2026']);
+  assert.deepEqual(extractTags('#2026 #a_b #a-b'), ['2026', 'a_b', 'a-b']);
+  assert.deepEqual(extractTags('no tags, just #'), []);
+  assert.deepEqual(extractTags(''), []);
+  assert.deepEqual(extractTags(null), []);
+  assert.deepEqual(extractTags(42), []);
+  const many = Array.from({ length: 15 }, (_, index) => `#tag${index}`).join(' ');
+  const tags = extractTags(many);
+  assert.equal(tags.length, 10);
+  assert.equal(tags[0], 'tag0');
+  assert.equal(tags[9], 'tag9');
+});
+
+test('withTags refreshes tags on text/sticky copies only', () => {
+  const textEl = { id: 'a', type: 'text', x: 0, y: 0, text: 'Idées #idée #test', tags: ['stale'] };
+  const tagged = withTags(textEl);
+  assert.deepEqual(tagged.tags, ['idée', 'test']);
+  assert.deepEqual(textEl.tags, ['stale'], 'input untouched');
+  assert.notEqual(tagged, textEl);
+  const sticky = withTags({ id: 'b', type: 'sticky', x: 0, y: 0, text: '#colle' });
+  assert.deepEqual(sticky.tags, ['colle']);
+  const shape = { id: 'c', type: 'shape', shapeKind: 'rect', x: 0, y: 0, tags: ['keep'] };
+  const shapeCopy = withTags(shape);
+  assert.deepEqual(shapeCopy, shape);
+  assert.notEqual(shapeCopy, shape);
+  assert.deepEqual(withTags({ id: 'd', type: 'text', x: 0, y: 0 }).tags, []);
+});
+
+test('alignElements aligns left/top and keeps other references', () => {
+  const a = { id: 'a', type: 'text', x: 50, y: 10, w: 100, h: 40 };
+  const b = { id: 'b', type: 'text', x: 20, y: 80, w: 100, h: 40 };
+  const c = { id: 'c', type: 'text', x: 90, y: 30, w: 100, h: 40 };
+  const elements = [a, b, c];
+  const left = alignElements(elements, ['a', 'c'], 'left');
+  assert.notEqual(left, elements);
+  assert.equal(left[0].x, 50);
+  assert.equal(left[2].x, 50);
+  assert.notEqual(left[0], a);
+  assert.equal(left[1], b, 'non-targeted keeps its reference');
+  // Input untouched.
+  assert.equal(a.x, 50);
+  assert.equal(c.x, 90);
+  const top = alignElements(elements, new Set(['a', 'b']), 'top');
+  assert.equal(top[0].y, 10);
+  assert.equal(top[1].y, 10);
+  assert.equal(top[2], c);
+  assert.deepEqual(alignElements(elements, ['missing'], 'left'), elements);
+  assert.deepEqual(alignElements(null, ['a'], 'left'), []);
+});
+
+test('distributeElements spaces centers evenly along x and y', () => {
+  const mk = (id, x, y) => ({ id, type: 'text', x, y, w: 100, h: 40 });
+  const a = mk('a', 0, 0);
+  const b = mk('b', 200, 0);
+  const c = mk('c', 600, 0);
+  const other = mk('other', 999, 999);
+  const elements = [c, a, other, b];
+  const spaced = distributeElements(elements, ['a', 'b', 'c'], 'x');
+  // Centers 50, 250, 650 -> evenly spaced 50, 350, 650.
+  const byId = new Map(spaced.map((el) => [el.id, el]));
+  assert.equal(byId.get('a').x, 0);
+  assert.equal(byId.get('b').x, 300);
+  assert.equal(byId.get('c').x, 600);
+  assert.equal(spaced[2], other, 'non-targeted keeps its reference, order preserved');
+  assert.equal(b.x, 200, 'input untouched');
+
+  const vertical = distributeElements(
+    [mk('a', 0, 0), mk('b', 0, 100), mk('c', 0, 500)],
+    ['a', 'b', 'c'],
+    'y',
+  );
+  assert.deepEqual(vertical.map((el) => el.y), [0, 250, 500]);
+
+  const noop = distributeElements(elements, ['a', 'b'], 'x');
+  assert.notEqual(noop, elements, 'no-op still returns a copy');
+  assert.deepEqual(noop, elements);
+  assert.equal(noop[0], c);
+  assert.deepEqual(distributeElements(null, [], 'x'), []);
+});
+
+test('duplicateElements deep-copies with offset, fresh ids and z above max', () => {
+  const a = { id: 'a', type: 'text', x: 10, y: 20, w: 100, h: 40, z: 3, text: 'one' };
+  const b = { id: 'b', type: 'table', x: 0, y: 0, w: 360, h: 140, z: 7, rows: [['x']] };
+  const c = { id: 'c', type: 'text', x: 5, y: 5, w: 10, h: 10, z: 1, text: 'three' };
+  let counter = 0;
+  const { elements, newIds } = duplicateElements([a, b, c], ['c', 'a'], () => `copy-${++counter}`);
+  assert.deepEqual(newIds, ['copy-1', 'copy-2'], 'copies follow array order, not ids order');
+  assert.equal(elements.length, 5);
+  assert.equal(elements[0], a);
+  assert.equal(elements[3].id, 'copy-1');
+  assert.deepEqual({ x: elements[3].x, y: elements[3].y }, { x: 40, y: 50 });
+  assert.equal(elements[4].id, 'copy-2');
+  assert.ok(elements[3].z > 7 && elements[4].z > elements[3].z, 'z stacks above the max');
+  elements[4].rows = [['mutated']];
+  // Deep clone: mutating a table copy never leaks into the source.
+  const tableDup = duplicateElements([a, b], ['b'], () => 'copy-t');
+  tableDup.elements[2].rows[0][0] = 'mutated';
+  assert.equal(b.rows[0][0], 'x');
+  assert.deepEqual(duplicateElements([a], [], () => 'unused').newIds, []);
+  assert.deepEqual(duplicateElements(null, ['a'], () => 'x'), { elements: [], newIds: [] });
+});
+
+test('applyTemplate builds blank, lined, cornell and meeting layouts', () => {
+  assert.deepEqual(applyTemplate('blank'), []);
+  assert.deepEqual(applyTemplate('unknown'), []);
+  assert.deepEqual(applyTemplate(), []);
+
+  const lined = applyTemplate('lined');
+  assert.equal(lined.length, 7);
+  assert.equal(lined[0].type, 'text');
+  assert.equal(lined[0].text, 'Titre');
+  assert.deepEqual({ x: lined[0].x, y: lined[0].y }, { x: 80, y: 80 });
+  const lines = lined.slice(1);
+  assert.ok(lines.every((el) => el.type === 'shape' && el.shapeKind === 'rect' && el.w === 600 && el.h === 2));
+  for (let index = 1; index < lines.length; index += 1) {
+    assert.equal(lines[index].y - lines[index - 1].y, 64, 'lines spaced 64 apart');
+  }
+  assert.deepEqual(validateElements(lined), { ok: true, errors: [] });
+
+  const cornell = applyTemplate('cornell');
+  assert.deepEqual(cornell.map((el) => el.type), ['text', 'shape', 'sticky', 'text']);
+  assert.equal(cornell[0].text, 'Titre');
+  assert.deepEqual({ x: cornell[1].x, w: cornell[1].w, h: cornell[1].h }, { x: 280, w: 2, h: 600 });
+  assert.equal(cornell[1].shapeKind, 'rect');
+  assert.deepEqual({ x: cornell[2].x, w: cornell[2].w }, { x: 80, w: 170 });
+  assert.deepEqual({ x: cornell[3].x, w: cornell[3].w }, { x: 300, w: 420 });
+
+  let counter = 0;
+  const meeting = applyTemplate('meeting', { idFactory: () => `tpl-${++counter}` });
+  assert.deepEqual(meeting.map((el) => el.id), ['tpl-1', 'tpl-2', 'tpl-3', 'tpl-4']);
+  assert.deepEqual(meeting.map((el) => el.z), [1, 2, 3, 4]);
+  assert.equal(meeting[0].text, 'Titre');
+  assert.equal(meeting[1].type, 'text', 'date placeholder');
+  assert.equal(meeting[2].type, 'text');
+  assert.equal(meeting[2].text.split('\n').filter((line) => line.startsWith('- [ ] ')).length, 3);
+  assert.equal(meeting[3].type, 'text', 'notes');
+  assert.deepEqual(validateElements(meeting), { ok: true, errors: [] });
+});
+
+test('findInCanvas searches text, caption, title and table cells', () => {
+  const elements = [
+    { id: 't1', type: 'text', x: 0, y: 0, text: 'Révisions de Physique' },
+    { id: 's1', type: 'sticky', x: 0, y: 0, text: 'rien à voir' },
+    { id: 'i1', type: 'image', x: 0, y: 0, src: 'x', caption: 'Schéma de chimie' },
+    { id: 'l1', type: 'link', x: 0, y: 0, url: 'https://example.test', title: 'Cours de PHYSIQUE' },
+    { id: 'tb1', type: 'table', x: 0, y: 0, rows: [['Nom', 'Note'], ['physique', '12']] },
+    { id: 'tb2', type: 'table', x: 0, y: 0, rows: [['', ''], ['maths', '9']] },
+  ];
+  assert.deepEqual(findInCanvas(elements, 'physique'), ['t1', 'l1', 'tb1']);
+  assert.deepEqual(findInCanvas(elements, 'SCHÉMA'), ['i1']);
+  assert.deepEqual(findInCanvas(elements, '12'), ['tb1']);
+  assert.deepEqual(findInCanvas(elements, 'absent'), []);
+  assert.deepEqual(findInCanvas(elements, ''), []);
+  assert.deepEqual(findInCanvas(elements, '   '), []);
+  assert.deepEqual(findInCanvas(elements, null), []);
+  assert.deepEqual(findInCanvas(null, 'physique'), []);
 });

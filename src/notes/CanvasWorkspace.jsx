@@ -4,7 +4,10 @@ import {
   FiChevronDown,
   FiChevronUp,
   FiCircle,
+  FiExternalLink,
+  FiGrid,
   FiImage,
+  FiLink,
   FiMaximize,
   FiMousePointer,
   FiMove,
@@ -12,10 +15,20 @@ import {
   FiSquare,
   FiTrash2,
   FiType,
+  FiX,
   FiZoomIn,
   FiZoomOut,
 } from 'react-icons/fi';
-import {
+import { MarkdownText } from '../reader/markdownText.jsx';
+import * as markdownParse from '../reader/markdownParse.js';
+// Namespace import: the rich-interaction helpers (withTags, alignElements,
+// duplicateElements, findInCanvas, table/link element types) land in
+// canvasModel in parallel. Reading them through the namespace lets this
+// file use them once present and fall back to the local adapters below
+// until then, instead of failing the build on a missing named export.
+import * as canvasModel from './canvasModel.js';
+
+const {
   clampZoom,
   createElement,
   currentPageIndexAtCenter,
@@ -27,7 +40,7 @@ import {
   screenToCanvas,
   sortByZ,
   stripPdfPageImages,
-} from './canvasModel.js';
+} = canvasModel;
 
 /**
  * Infinite-canvas workspace.
@@ -77,6 +90,603 @@ function withAlpha(hex, alpha) {
 
 function positiveMod(value, size) {
   return ((value % size) + size) % size;
+}
+
+// --- Rich-element helpers ---------------------------------------------------
+// The canvas model (agent A) provides withTags/alignElements/
+// distributeElements/duplicateElements/findInCanvas and the table/link
+// element factories. Each adapter below prefers the model export when it
+// exists and otherwise falls back to a small local implementation with the
+// same contract, so the workspace works before and after that file lands.
+
+const TABLE_MAX_ROWS = 20;
+const TABLE_MAX_COLS = 10;
+
+function finiteNumber(value, fallback = 0) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function makeNewElementId() {
+  const cryptoObject = globalThis.crypto;
+  if (cryptoObject && typeof cryptoObject.randomUUID === 'function') {
+    try {
+      return cryptoObject.randomUUID();
+    } catch {
+      // Fall through to the timestamp/counter fallback below.
+    }
+  }
+  makeNewElementId.counter = (makeNewElementId.counter || 0) + 1;
+  return `el-${Date.now().toString(36)}-${makeNewElementId.counter.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function cloneElementData(element) {
+  try {
+    return JSON.parse(JSON.stringify(element));
+  } catch {
+    return { ...element };
+  }
+}
+
+function shiftedElementPosition(element, nextX, nextY) {
+  const dx = nextX - finiteNumber(element?.x);
+  const dy = nextY - finiteNumber(element?.y);
+  const next = { ...element, x: nextX, y: nextY };
+  if (element?.type === 'ink' && Array.isArray(element.points)) {
+    next.points = element.points.map((point) => ({
+      x: finiteNumber(point?.x) + dx,
+      y: finiteNumber(point?.y) + dy,
+    }));
+  }
+  return next;
+}
+
+function normalizeTableRows(rows) {
+  const fallbackRow = () => Array.from({ length: 3 }, () => '');
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return [fallbackRow(), fallbackRow(), fallbackRow()];
+  }
+  return rows.slice(0, TABLE_MAX_ROWS).map((row) => {
+    if (Array.isArray(row)) {
+      const cells = row.slice(0, TABLE_MAX_COLS).map((cell) => (
+        typeof cell === 'string' ? cell : (cell == null ? '' : String(cell))
+      ));
+      return cells.length ? cells : [''];
+    }
+    return [typeof row === 'string' ? row : (row == null ? '' : String(row))];
+  });
+}
+
+function localExtractTags(sourceText) {
+  const text = String(sourceText ?? '');
+  const tags = [];
+  const seen = new Set();
+  const pattern = /#([\p{L}\p{N}_][\p{L}\p{N}_-]*)/gu;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    const tag = match[1].replace(/-+$/, '');
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      tags.push(tag);
+    }
+  }
+  return tags;
+}
+
+function dedupeTagList(tags) {
+  const seen = new Set();
+  const clean = [];
+  for (const raw of tags) {
+    const tag = String(raw ?? '').replace(/^#/, '').trim();
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      clean.push(tag);
+    }
+  }
+  return clean;
+}
+
+function extractTagsFromElement(element) {
+  if (!element || typeof element !== 'object') return localExtractTags(element ?? '');
+  const pieces = [
+    typeof element.text === 'string' ? element.text : '',
+    typeof element.title === 'string' ? element.title : '',
+    typeof element.caption === 'string' ? element.caption : '',
+  ];
+  if (Array.isArray(element.rows)) {
+    for (const row of normalizeTableRows(element.rows)) pieces.push(...row);
+  }
+  const joined = pieces.join('\n');
+  if (typeof canvasModel.extractTags === 'function') {
+    for (const candidate of [joined, element]) {
+      try {
+        const result = canvasModel.extractTags(candidate);
+        if (Array.isArray(result) && result.length) {
+          const tags = dedupeTagList(result);
+          if (tags.length) return tags;
+        }
+      } catch {
+        // Try the next calling form, then the local extractor.
+      }
+    }
+  }
+  return localExtractTags(joined);
+}
+
+function withTagsForElement(element) {
+  if (!element || typeof element !== 'object') return element;
+  try {
+    const result = typeof canvasModel.withTags === 'function'
+      ? canvasModel.withTags(element)
+      : null;
+    if (result && typeof result === 'object' && !Array.isArray(result)) return result;
+  } catch {
+    // Fall through to the local tag refresh below.
+  }
+  return { ...element, tags: extractTagsFromElement(element) };
+}
+
+function localAlignElements(elements, ids, mode) {
+  const list = Array.isArray(elements) ? elements : [];
+  const idSet = new Set(ids || []);
+  const selected = list.filter((element) => idSet.has(element?.id));
+  if (selected.length < 2) return [...list];
+  const targetX = Math.min(...selected.map((element) => finiteNumber(element.x)));
+  const targetY = Math.min(...selected.map((element) => finiteNumber(element.y)));
+  return list.map((element) => {
+    if (!idSet.has(element?.id)) return element;
+    return mode === 'top'
+      ? shiftedElementPosition(element, finiteNumber(element.x), targetY)
+      : shiftedElementPosition(element, targetX, finiteNumber(element.y));
+  });
+}
+
+// The model alignment/distribution helpers move an ink element's bbox
+// (x/y) but not its absolute points, which are what actually paints.
+// Rebuild targeted ink points from their source points + the applied
+// delta so strokes follow their box; a no-op when already in sync.
+function syncInkPoints(element, source) {
+  if (
+    element?.type !== 'ink' || source?.type !== 'ink'
+    || !Array.isArray(source.points) || !source.points.length
+  ) return element;
+  const dx = finiteNumber(element.x) - finiteNumber(source.x);
+  const dy = finiteNumber(element.y) - finiteNumber(source.y);
+  const expected = source.points.map((point) => ({
+    x: finiteNumber(point?.x) + dx,
+    y: finiteNumber(point?.y) + dy,
+  }));
+  const current = Array.isArray(element.points) ? element.points : [];
+  const alreadySynced = current.length === expected.length
+    && current.every((point, index) => (
+      finiteNumber(point?.x) === expected[index].x && finiteNumber(point?.y) === expected[index].y
+    ));
+  return alreadySynced ? element : { ...element, points: expected };
+}
+
+function syncTargetedInkPoints(resultElements, sourceElements, ids) {
+  const sourceById = new Map(
+    (Array.isArray(sourceElements) ? sourceElements : [])
+      .filter((element) => element && typeof element === 'object')
+      .map((element) => [element.id, element]),
+  );
+  const idSet = new Set(ids || []);
+  return (resultElements || []).map((element) => (
+    idSet.has(element?.id)
+      ? syncInkPoints(element, sourceById.get(element.id))
+      : element
+  ));
+}
+
+function alignElementsAdapter(elements, ids, mode) {
+  try {
+    const result = typeof canvasModel.alignElements === 'function'
+      ? canvasModel.alignElements(elements, ids, mode)
+      : null;
+    if (Array.isArray(result)) return syncTargetedInkPoints(result, elements, ids);
+    if (Array.isArray(result?.elements)) {
+      return syncTargetedInkPoints(result.elements, elements, ids);
+    }
+  } catch {
+    // Fall through to the local alignment below.
+  }
+  return localAlignElements(elements, ids, mode);
+}
+
+function localDistributeElements(elements, ids, axis) {
+  const list = Array.isArray(elements) ? elements : [];
+  const idSet = new Set(ids || []);
+  const vertical = axis === 'y' || axis === 'vertical';
+  const selected = list
+    .filter((element) => idSet.has(element?.id))
+    .sort((a, b) => {
+      const centerA = finiteNumber(a[vertical ? 'y' : 'x']) + finiteNumber(a[vertical ? 'h' : 'w']) / 2;
+      const centerB = finiteNumber(b[vertical ? 'y' : 'x']) + finiteNumber(b[vertical ? 'h' : 'w']) / 2;
+      return centerA - centerB;
+    });
+  if (selected.length < 3) return [...list];
+  const centerOf = (element) => finiteNumber(element[vertical ? 'y' : 'x'])
+    + finiteNumber(element[vertical ? 'h' : 'w']) / 2;
+  const first = centerOf(selected[0]);
+  const last = centerOf(selected[selected.length - 1]);
+  const step = (last - first) / (selected.length - 1);
+  const centerById = new Map(selected.map((element, index) => [element.id, first + step * index]));
+  return list.map((element) => {
+    if (!centerById.has(element?.id)) return element;
+    const center = centerById.get(element.id);
+    return vertical
+      ? shiftedElementPosition(element, finiteNumber(element.x), center - finiteNumber(element.h) / 2)
+      : shiftedElementPosition(element, center - finiteNumber(element.w) / 2, finiteNumber(element.y));
+  });
+}
+
+function distributeElementsAdapter(elements, ids, axis) {
+  try {
+    const result = typeof canvasModel.distributeElements === 'function'
+      ? canvasModel.distributeElements(elements, ids, axis)
+      : null;
+    if (Array.isArray(result)) return syncTargetedInkPoints(result, elements, ids);
+    if (Array.isArray(result?.elements)) {
+      return syncTargetedInkPoints(result.elements, elements, ids);
+    }
+  } catch {
+    // Fall through to the local distribution below.
+  }
+  return localDistributeElements(elements, ids, axis);
+}
+
+function localDuplicateElements(sourceElements, ids, dx = 28, dy = 28) {
+  const list = Array.isArray(sourceElements) ? sourceElements : [];
+  const idSet = new Set(ids || []);
+  const baseZ = list.reduce((max, element) => Math.max(max, finiteNumber(element?.z)), 0);
+  const copies = list
+    .filter((element) => idSet.has(element?.id))
+    .map((element, index) => {
+      const copy = cloneElementData(element);
+      copy.id = makeNewElementId();
+      copy.z = baseZ + 1 + index;
+      return shiftedElementPosition(copy, finiteNumber(copy.x) + dx, finiteNumber(copy.y) + dy);
+    });
+  return { elements: [...list, ...copies], newIds: copies.map((copy) => copy.id), copies };
+}
+
+function duplicateElementsAdapter(sourceElements, ids, dx = 28, dy = 28) {
+  const list = Array.isArray(sourceElements) ? sourceElements : [];
+  let result = null;
+  let newIds = null;
+  try {
+    const raw = typeof canvasModel.duplicateElements === 'function'
+      ? canvasModel.duplicateElements(list, ids, () => makeNewElementId())
+      : null;
+    if (Array.isArray(raw)) {
+      result = raw;
+    } else if (raw && typeof raw === 'object') {
+      if (Array.isArray(raw.elements)) result = raw.elements;
+      else if (Array.isArray(raw.copies)) result = raw.copies;
+      newIds = raw.newIds || raw.newIDs || raw.ids || null;
+    }
+  } catch {
+    result = null;
+  }
+  if (!result) return localDuplicateElements(list, ids, dx, dy);
+
+  const sourceIds = new Set(list.map((element) => element?.id));
+  const resultIds = new Set(result.filter(Boolean).map((element) => element.id));
+  if (!Array.isArray(newIds) || !newIds.length) {
+    newIds = result.filter((element) => element && !sourceIds.has(element.id)).map((element) => element.id);
+  } else {
+    newIds = newIds.filter((id) => resultIds.has(id));
+  }
+  if (!newIds.length) return localDuplicateElements(list, ids, dx, dy);
+
+  // The model helper already offsets its copies by (+30/+30); force the
+  // requested (+dx/+dy) placement relative to each source instead, so the
+  // duplicate button lands at +28 while paste lands at +30. Ink points are
+  // then rebuilt from the source points (the helper moves only the bbox).
+  let adjusted = result;
+  const sourceByNewId = new Map();
+  newIds.forEach((newId, index) => {
+    const source = list.find((element) => element?.id === (ids || [])[index])
+      ?? list.find((element) => element?.id === newId);
+    if (!source) return;
+    sourceByNewId.set(newId, source);
+    const target = adjusted.find((element) => element?.id === newId);
+    if (!target) return;
+    const desiredX = finiteNumber(source.x) + dx;
+    const desiredY = finiteNumber(source.y) + dy;
+    if (target.x === desiredX && target.y === desiredY) return;
+    adjusted = adjusted.map((element) => (
+      element?.id === newId ? { ...element, x: desiredX, y: desiredY } : element
+    ));
+  });
+  adjusted = adjusted.map((element) => (
+    sourceByNewId.has(element?.id)
+      ? syncInkPoints(element, sourceByNewId.get(element.id))
+      : element
+  ));
+  return {
+    elements: adjusted,
+    newIds,
+    copies: adjusted.filter((element) => newIds.includes(element?.id)),
+  };
+}
+
+function findInCanvasAdapter(elements, query) {
+  const list = Array.isArray(elements) ? elements : [];
+  const needle = String(query ?? '').trim().toLowerCase();
+  if (!needle) return [];
+  try {
+    const result = typeof canvasModel.findInCanvas === 'function'
+      ? canvasModel.findInCanvas(list, query)
+      : null;
+    if (result != null) {
+      const entries = result instanceof Set ? [...result] : (Array.isArray(result) ? result : null);
+      if (entries) {
+        const ids = entries
+          .map((entry) => (typeof entry === 'string' ? entry : entry?.id))
+          .filter((id) => typeof id === 'string' && list.some((element) => element?.id === id));
+        return [...new Set(ids)];
+      }
+    }
+  } catch {
+    // Fall through to the local search below.
+  }
+  return list
+    .filter((element) => {
+      if (!element || typeof element !== 'object') return false;
+      const pieces = [
+        element.text,
+        element.title,
+        element.url,
+        element.caption,
+        ...(Array.isArray(element.tags) ? element.tags : []),
+      ];
+      if (Array.isArray(element.rows)) {
+        for (const row of normalizeTableRows(element.rows)) pieces.push(...row);
+      }
+      return pieces.some((piece) => typeof piece === 'string' && piece.toLowerCase().includes(needle));
+    })
+    .map((element) => element.id);
+}
+
+function normalizeSpecialCreatedElement(created, type) {
+  if (!created || typeof created !== 'object') return created;
+  if (type === 'table') {
+    const isTable = created.type === 'table';
+    return {
+      ...created,
+      type: 'table',
+      w: isTable && finiteNumber(created.w) > 0 ? created.w : 320,
+      h: isTable && finiteNumber(created.h) > 0 ? created.h : 160,
+      rows: Array.isArray(created.rows) && created.rows.length
+        ? normalizeTableRows(created.rows)
+        : normalizeTableRows(null),
+    };
+  }
+  if (type === 'link') {
+    const isLink = created.type === 'link';
+    return {
+      ...created,
+      type: 'link',
+      w: isLink && finiteNumber(created.w) > 0 ? created.w : 280,
+      h: isLink && finiteNumber(created.h) > 0 ? created.h : 110,
+      url: typeof created.url === 'string' && created.url ? created.url : 'https://',
+      title: typeof created.title === 'string' ? created.title : '',
+    };
+  }
+  return created;
+}
+
+function readLinkInfo(url) {
+  const raw = typeof url === 'string' ? url : '';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { valid: false, host: '' };
+    }
+    return { valid: true, host: parsed.host };
+  } catch {
+    return { valid: false, host: '' };
+  }
+}
+
+// Markdown editing helpers: prefer markdownParse exports when present,
+// otherwise use the small local implementations below (same contracts).
+
+function normalizeFormatResult(result, originalText, start, end) {
+  if (typeof result === 'string') {
+    return result ? { text: result, selStart: start, selEnd: end } : null;
+  }
+  if (!result || typeof result !== 'object') return null;
+  const text = result.text ?? result.value ?? result.newText;
+  if (typeof text !== 'string') return null;
+  return {
+    text,
+    selStart: finiteNumber(result.selStart ?? result.selectionStart ?? result.start, start),
+    selEnd: finiteNumber(result.selEnd ?? result.selectionEnd ?? result.end, end),
+  };
+}
+
+function callFormatHelper(helper, text, start, end, marker, validate) {
+  if (typeof helper !== 'function') return null;
+  try {
+    const normalized = normalizeFormatResult(helper(text, start, end, marker), text, start, end);
+    // Only accept a plausible edit: a helper called with the wrong shape
+    // (or one that throws on this input) must never overwrite the text
+    // with garbage — the local fallback below handles those cases.
+    if (normalized && validate(normalized)) return normalized;
+  } catch {
+    // Fall through to the local fallback.
+  }
+  return null;
+}
+
+function selectionWithinText(result) {
+  return Number.isFinite(result.selStart) && Number.isFinite(result.selEnd)
+    && result.selStart >= 0 && result.selEnd >= result.selStart
+    && result.selEnd <= result.text.length;
+}
+
+function localApplyMarkdownWrap(text, start, end, marker) {
+  const value = String(text ?? '');
+  const safeStart = Math.min(Math.max(0, start), value.length);
+  const safeEnd = Math.min(Math.max(safeStart, end), value.length);
+  const selected = value.slice(safeStart, safeEnd);
+  const before = value.slice(0, safeStart);
+  const after = value.slice(safeEnd);
+  if (!selected) {
+    return {
+      text: `${before}${marker}${marker}${after}`,
+      selStart: safeStart + marker.length,
+      selEnd: safeStart + marker.length,
+    };
+  }
+  return {
+    text: `${before}${marker}${selected}${marker}${after}`,
+    selStart: safeStart + marker.length,
+    selEnd: safeEnd + marker.length,
+  };
+}
+
+function applyMarkdownWrapAdapter(text, start, end, marker) {
+  const value = String(text ?? '');
+  return callFormatHelper(
+    markdownParse.applyMarkdownWrap,
+    value,
+    start,
+    end,
+    marker,
+    // A wrap adds the marker twice (or removes it twice when unwrapping).
+    (result) => selectionWithinText(result)
+      && Math.abs(result.text.length - value.length) === marker.length * 2,
+  ) || localApplyMarkdownWrap(value, start, end, marker);
+}
+
+function lineIndexAtOffset(lines, offset) {
+  let remaining = Math.max(0, offset);
+  for (let index = 0; index < lines.length; index += 1) {
+    if (remaining <= lines[index].length) return index;
+    remaining -= lines[index].length + 1;
+  }
+  return lines.length - 1;
+}
+
+function localToggleListPrefix(text, start, end, prefix) {
+  const value = String(text ?? '');
+  const lines = value.split('\n');
+  const firstLine = lineIndexAtOffset(lines, start);
+  const lastLine = lineIndexAtOffset(lines, end > start ? end - 1 : end);
+  let firstDelta = 0;
+  let totalDelta = 0;
+  const nextLines = lines.map((line, index) => {
+    if (index < firstLine || index > lastLine) return line;
+    const indent = (line.match(/^\s*/) || [''])[0];
+    const content = line.slice(indent.length);
+    let nextContent;
+    if (prefix === '- [ ] ') {
+      if (/^[-*+]\s+\[(?: |x|X)\]\s+/.test(content)) {
+        nextContent = content.replace(/^([- *+]\s*)\[(?: |x|X)\]\s+/, '$1');
+        if (!nextContent.startsWith('- ') && !nextContent.startsWith('* ') && !nextContent.startsWith('+ ')) {
+          nextContent = `- ${nextContent}`;
+        }
+      } else if (/^[-*+]\s+/.test(content)) {
+        nextContent = content.replace(/^([- *+]\s+)/, '$1[ ] ');
+        nextContent = nextContent.replace(/^([- *+])([^-*+ ])/, '$1 $2');
+        if (!/\[ \]/.test(nextContent)) nextContent = content.replace(/^([-*+]\s+)/, '$1[ ] ');
+      } else {
+        nextContent = `- [ ] ${content}`;
+      }
+    } else if (/^[-*+]\s+\[(?: |x|X)\]\s+/.test(content)) {
+      nextContent = content.replace(/^[-*+]\s+\[(?: |x|X)\]\s+/, '');
+    } else if (content.startsWith(prefix.trimEnd())) {
+      nextContent = content.slice(prefix.trim().length + (content[prefix.trim().length] === ' ' ? 1 : 0));
+      if (prefix.trim().length > 1) nextContent = content.slice(2);
+    } else {
+      nextContent = `${prefix}${content}`;
+    }
+    const nextLine = `${indent}${nextContent}`;
+    const delta = nextLine.length - line.length;
+    if (index === firstLine) firstDelta = delta;
+    totalDelta += delta;
+    return nextLine;
+  });
+  return {
+    text: nextLines.join('\n'),
+    selStart: Math.max(0, start + firstDelta),
+    selEnd: Math.max(Math.max(0, start + firstDelta), end + totalDelta),
+  };
+}
+
+// The model toggleListPrefix is a plain prepend/remove: turning a plain
+// bullet (« - item ») into a task (« À cocher ») would yield the garbled
+// « - [ ] - item », and removing the bullet from a task would leave a
+// stray « [ ] … ». Clean those two shapes up; correct output is untouched.
+function sanitizeListPrefixResult(result, prefix) {
+  if (!result || typeof result.text !== 'string') return result;
+  let lines = result.text.split('\n');
+  if (prefix === '- [ ] ') {
+    lines = lines.map((line) => line
+      .replace(/^(\s*[-*+]\s+\[ \] )[-*+] \[(?: |x|X)\] /, '$1')
+      .replace(/^(\s*[-*+]\s+\[ \] )[-*+] /, '$1'));
+  } else if (prefix === '- ') {
+    lines = lines.map((line) => line.replace(/^(\s*)\[(?: |x|X)\]\s+/, '$1'));
+  } else {
+    return result;
+  }
+  const text = lines.join('\n');
+  if (text === result.text) return result;
+  const selStart = Math.min(Math.max(0, result.selStart), text.length);
+  const selEnd = Math.max(selStart, Math.min(Math.max(0, result.selEnd), text.length));
+  return { ...result, text, selStart, selEnd };
+}
+
+function toggleListPrefixAdapter(text, start, end, prefix) {
+  const value = String(text ?? '');
+  const result = callFormatHelper(
+    markdownParse.toggleListPrefix,
+    value,
+    start,
+    end,
+    prefix,
+    (candidate) => selectionWithinText(candidate)
+      && candidate.text.split('\n').length === value.split('\n').length
+      && (candidate.text.length - value.length) % prefix.length === 0,
+  ) || localToggleListPrefix(value, start, end, prefix);
+  return sanitizeListPrefixResult(result, prefix);
+}
+
+function localToggleMarkdownTask(text, taskIndex, checked) {
+  const lines = String(text ?? '').split('\n');
+  let seen = 0;
+  const nextLines = lines.map((line) => {
+    const match = line.match(/^(\s*[-*+]\s+)\[([ xX])\](.*)$/);
+    if (!match) return line;
+    const currentIndex = seen;
+    seen += 1;
+    if (currentIndex !== taskIndex) return line;
+    const nextChecked = checked === undefined ? match[2].toLowerCase() !== 'x' : Boolean(checked);
+    return `${match[1]}[${nextChecked ? 'x' : ' '}]${match[3]}`;
+  });
+  return nextLines.join('\n');
+}
+
+function toggleMarkdownTaskAdapter(text, taskIndex, checked) {
+  const value = String(text ?? '');
+  const fallback = localToggleMarkdownTask(value, taskIndex, checked);
+  if (typeof markdownParse.toggleMarkdownTask === 'function') {
+    try {
+      const result = markdownParse.toggleMarkdownTask(value, taskIndex, checked);
+      // An unchanged result is only trustworthy when the task already
+      // carried the requested state (the fallback agrees).
+      if (typeof result === 'string' && (result !== value || fallback === value)) return result;
+    } catch {
+      // Fall through to the local fallback below.
+    }
+  }
+  return fallback;
 }
 
 /**
@@ -159,7 +769,14 @@ function PdfPageImage({ element, style, loadPdfPageImage, viewportRef }) {
 }
 
 export default function CanvasWorkspace({
-  canvas, onChange, onNotice, readOnly = false, loadPdfPageImage, initialPdfPageIndex = 0,
+  canvas,
+  onChange,
+  onNotice,
+  readOnly = false,
+  loadPdfPageImage,
+  initialPdfPageIndex = 0,
+  background,
+  backgroundPattern,
 }) {
   const viewportRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -169,11 +786,20 @@ export default function CanvasWorkspace({
   const panRef = useRef({ x: 32, y: 32 });
   const zoomRef = useRef(1);
   const elementsRef = useRef(Array.isArray(canvas?.elements) ? canvas.elements : []);
+  // Selection refs mirror state synchronously so window-level keyboard and
+  // pointer handlers never act on a stale closure.
+  const selectedIdRef = useRef(null);
+  const selectedIdsRef = useRef(new Set());
+  const clipboardRef = useRef([]);
+  const editingTextareaRef = useRef(null);
+  const findOpenRef = useRef(false);
 
   const [tool, setTool] = useState('select');
   const [shapeKind, setShapeKind] = useState('rect');
   const [color, setColor] = useState(null);
+  const [inkStyle, setInkStyle] = useState('pen');
   const [selectedId, setSelectedId] = useState(null);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [editingId, setEditingId] = useState(null);
   const [pan, setPan] = useState({ x: 32, y: 32 });
   const [zoom, setZoom] = useState(1);
@@ -181,6 +807,50 @@ export default function CanvasWorkspace({
   const [panning, setPanning] = useState(false);
   const [draftPoints, setDraftPoints] = useState(null);
   const [viewportSize, setViewportSize] = useState({ w: 0, h: 0 });
+  const [findOpen, setFindOpenState] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findIndex, setFindIndex] = useState(0);
+
+  const resolvedBackground = ['blank', 'dots', 'grid', 'lines'].includes(backgroundPattern ?? background)
+    ? (backgroundPattern ?? background)
+    : 'dots';
+
+  const applySelection = useCallback((ids, primaryId) => {
+    const next = new Set(ids || []);
+    const primary = primaryId != null && next.has(primaryId)
+      ? primaryId
+      : (next.size ? [...next].at(-1) : null);
+    selectedIdsRef.current = next;
+    selectedIdRef.current = primary;
+    setSelectedIds(new Set(next));
+    setSelectedId(primary);
+  }, []);
+
+  const selectSingle = useCallback((id) => {
+    applySelection(id ? [id] : [], id ?? null);
+  }, [applySelection]);
+
+  const selectIds = useCallback((ids) => {
+    const clean = [...new Set((ids || []).filter(Boolean))];
+    applySelection(clean, clean.length ? clean[clean.length - 1] : null);
+  }, [applySelection]);
+
+  const toggleSelectionId = useCallback((id) => {
+    const next = new Set(selectedIdsRef.current);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    const primary = next.has(id)
+      ? id
+      : (selectedIdRef.current && next.has(selectedIdRef.current)
+        ? selectedIdRef.current
+        : ([...next].at(-1) ?? null));
+    applySelection(next, primary);
+  }, [applySelection]);
+
+  const setFindOpen = useCallback((open) => {
+    findOpenRef.current = Boolean(open);
+    setFindOpenState(Boolean(open));
+  }, []);
 
   const canvasId = canvas?.id ?? null;
   const elements = useMemo(
@@ -228,13 +898,30 @@ export default function CanvasWorkspace({
     )));
   }, [updateElements]);
 
-  const deleteElement = useCallback((id) => {
+  const deleteElements = useCallback((ids) => {
+    const idSet = new Set((ids || []).filter(Boolean));
+    if (!idSet.size) return;
     // Backdrop pages are locked: they can never be deleted from here.
-    if (elementsRef.current.some((item) => item?.id === id && item.type === 'pdf-page')) return;
-    updateElements(elementsRef.current.filter((item) => item.id !== id));
-    setSelectedId((current) => (current === id ? null : current));
-    setEditingId((current) => (current === id ? null : current));
-  }, [updateElements]);
+    const deletable = new Set(
+      elementsRef.current
+        .filter((item) => idSet.has(item?.id) && item.type !== 'pdf-page')
+        .map((item) => item.id),
+    );
+    if (!deletable.size) return;
+    updateElements(elementsRef.current.filter((item) => !deletable.has(item.id)));
+    const remaining = [...selectedIdsRef.current].filter((id) => !deletable.has(id));
+    applySelection(
+      remaining,
+      selectedIdRef.current && !deletable.has(selectedIdRef.current)
+        ? selectedIdRef.current
+        : (remaining.at(-1) ?? null),
+    );
+    setEditingId((current) => (current && deletable.has(current) ? null : current));
+  }, [applySelection, updateElements]);
+
+  const deleteElement = useCallback((id) => {
+    deleteElements([id]);
+  }, [deleteElements]);
 
   /**
    * Tag a freshly created element with its containing PDF page:
@@ -264,11 +951,15 @@ export default function CanvasWorkspace({
     pointersRef.current.clear();
     setPan({ x: 32, y: 32 });
     setZoom(1);
-    setSelectedId(null);
+    selectSingle(null);
     setEditingId(null);
     setDraftPoints(null);
     setPanning(false);
-  }, [canvasId]);
+    setFindOpen(false);
+    setFindQuery('');
+    setFindIndex(0);
+    clipboardRef.current = [];
+  }, [canvasId, selectSingle, setFindOpen]);
 
   const applyView = useCallback((nextPan, nextZoom) => {
     panRef.current = nextPan;
@@ -350,11 +1041,58 @@ export default function CanvasWorkspace({
         setSpaceHeld(true);
         return;
       }
-      if (isTypingTarget(event.target) || editingId) return;
-      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedId && !readOnly && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      const typing = isTypingTarget(event.target) || Boolean(editingId);
+      const comboKey = (event.metaKey || event.ctrlKey) && !event.altKey
+        ? event.key.toLowerCase()
+        : null;
+      if (comboKey === 'f') {
+        // Find in canvas: never hijack the browser find bar while typing.
+        if (typing) return;
         event.preventDefault();
-        deleteElement(selectedId);
+        setFindOpen(true);
         return;
+      }
+      if (comboKey === 'c') {
+        if (typing) return;
+        const copied = elementsRef.current
+          .filter((item) => item && selectedIdsRef.current.has(item.id) && item.type !== 'pdf-page')
+          .map(cloneElementData);
+        if (copied.length) {
+          event.preventDefault();
+          clipboardRef.current = copied;
+        }
+        return;
+      }
+      if (comboKey === 'v') {
+        if (typing || readOnly || !clipboardRef.current.length) return;
+        event.preventDefault();
+        const snapshot = clipboardRef.current.map(cloneElementData);
+        const duplicated = duplicateElementsAdapter(
+          snapshot,
+          snapshot.map((item) => item.id),
+          30,
+          30,
+        );
+        const copies = (duplicated.copies || [])
+          .filter((item) => item && typeof item === 'object');
+        if (copies.length) {
+          const baseZ = nextZ(elementsRef.current);
+          updateElements([
+            ...elementsRef.current,
+            ...copies.map((item, index) => ({ ...item, z: baseZ + index })),
+          ]);
+          selectIds(duplicated.newIds);
+        }
+        return;
+      }
+      if (typing) return;
+      if ((event.key === 'Delete' || event.key === 'Backspace') && !readOnly && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        const ids = [...selectedIdsRef.current];
+        if (ids.length) {
+          event.preventDefault();
+          deleteElements(ids);
+          return;
+        }
       }
       if (event.key === 'PageDown' || event.key === 'PageUp') {
         const pages = elementsRef.current.filter((el) => el?.type === 'pdf-page');
@@ -369,7 +1107,8 @@ export default function CanvasWorkspace({
         return;
       }
       if (event.key === 'Escape') {
-        setSelectedId(null);
+        if (findOpenRef.current) setFindOpen(false);
+        else selectSingle(null);
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -388,7 +1127,7 @@ export default function CanvasWorkspace({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [deleteElement, editingId, goToPdfPage, readOnly, selectedId]);
+  }, [deleteElements, editingId, goToPdfPage, readOnly, selectIds, selectSingle, setFindOpen, updateElements]);
 
   function viewportPoint(event) {
     const rect = viewportRef.current?.getBoundingClientRect();
@@ -479,28 +1218,50 @@ export default function CanvasWorkspace({
       return;
     }
 
-    if (tool === 'text' || tool === 'sticky' || tool === 'shape') {
+    if (
+      tool === 'text' || tool === 'sticky' || tool === 'shape'
+      || tool === 'table' || tool === 'link'
+    ) {
       const created = createElement(tool, canvasPoint, {
         z: nextZ(elementsRef.current),
         ...(color ? { color } : {}),
         ...(tool === 'shape' ? { shapeKind } : {}),
+        ...(tool === 'link' ? { url: 'https://', title: '' } : {}),
       });
+      // Until the model factory knows table/link, createElement falls back
+      // to a text element; normalizeSpecialCreatedElement fixes the type
+      // and defaults either way without overwriting a proper factory row.
+      const normalized = (tool === 'table' || tool === 'link')
+        ? normalizeSpecialCreatedElement(created, tool)
+        : created;
       const element = tool === 'shape'
-        ? withCreationPageMeta(created, { x: created.x, y: created.y, w: created.w, h: created.h })
-        : withCreationPageMeta(created);
+        ? withCreationPageMeta(normalized, { x: normalized.x, y: normalized.y, w: normalized.w, h: normalized.h })
+        : withCreationPageMeta(normalized);
       updateElements([...elementsRef.current, element]);
-      setSelectedId(element.id);
+      selectSingle(element.id);
       setTool('select');
-      if (tool === 'text' || tool === 'sticky') setEditingId(element.id);
+      if (tool === 'text' || tool === 'sticky' || tool === 'table' || tool === 'link') {
+        setEditingId(element.id);
+      }
       return;
     }
 
     // Select tool on empty world: plain click deselects.
-    setSelectedId(null);
+    selectSingle(null);
+    setEditingId(null);
   }
 
   function onElementPointerDown(event, element) {
     if (readOnly) return;
+    // A task checkbox inside Markdown text must receive the click: never
+    // start a drag (nor capture the pointer to this element, which would
+    // retarget the click away from the checkbox).
+    if (event.target instanceof HTMLInputElement && event.target.type === 'checkbox') {
+      event.stopPropagation();
+      if (event.shiftKey) toggleSelectionId(element.id);
+      else selectSingle(element.id);
+      return;
+    }
     // Hand tool / space pan even when the gesture starts on an element:
     // let the viewport handler own it (it also registers the pointer
     // for pinch tracking).
@@ -513,7 +1274,25 @@ export default function CanvasWorkspace({
       beginPinch();
       return;
     }
-    setSelectedId(element.id);
+    if (tool === 'eraser' && !event.shiftKey) {
+      selectSingle(element.id);
+      deleteElement(element.id);
+      return;
+    }
+    if (event.shiftKey) {
+      // Shift+click only toggles membership; it never starts a drag, so a
+      // selection can be built (or trimmed) without moving anything.
+      toggleSelectionId(element.id);
+      return;
+    }
+    if (selectedIdsRef.current.has(element.id) && selectedIdsRef.current.size > 1) {
+      // Pointer down on a member of a multi-selection keeps the group so
+      // the drag below moves every member; a plain click elsewhere (or
+      // on an unselected element) collapses back to a single selection.
+      applySelection(selectedIdsRef.current, element.id);
+    } else {
+      selectSingle(element.id);
+    }
     if (tool === 'eraser') {
       deleteElement(element.id);
       return;
@@ -521,6 +1300,25 @@ export default function CanvasWorkspace({
     // Creation/drawing tools only place new content on the empty world.
     if (tool !== 'select') return;
     if (editingId === element.id) return;
+    const movingIds = (selectedIdsRef.current.has(element.id) && selectedIdsRef.current.size > 1)
+      ? [...selectedIdsRef.current]
+      : [element.id];
+    const origins = {};
+    for (const item of elementsRef.current) {
+      if (movingIds.includes(item?.id) && item.type !== 'pdf-page') {
+        origins[item.id] = {
+          x: finiteNumber(item.x),
+          y: finiteNumber(item.y),
+          type: item.type,
+          points: item.type === 'ink' && Array.isArray(item.points)
+            ? item.points.map((point) => ({ x: finiteNumber(point?.x), y: finiteNumber(point?.y) }))
+            : null,
+        };
+      }
+    }
+    if (!origins[element.id]) {
+      origins[element.id] = { x: finiteNumber(element.x), y: finiteNumber(element.y), type: element.type, points: null };
+    }
     dragRef.current = {
       kind: 'move',
       pointerId: event.pointerId,
@@ -528,6 +1326,7 @@ export default function CanvasWorkspace({
       startScreen: viewportPoint(event),
       origX: element.x,
       origY: element.y,
+      origins,
     };
     capturePointer(event);
   }
@@ -542,7 +1341,8 @@ export default function CanvasWorkspace({
       beginPinch();
       return;
     }
-    setSelectedId(element.id);
+    // Resize only ever applies to the primary selection.
+    selectSingle(element.id);
     dragRef.current = {
       kind: 'resize',
       pointerId: event.pointerId,
@@ -575,10 +1375,27 @@ export default function CanvasWorkspace({
     }
     if (drag.kind === 'move') {
       const zoomNow = zoomRef.current;
-      updateElement(drag.id, {
-        x: drag.origX + (screenPoint.x - drag.startScreen.x) / zoomNow,
-        y: drag.origY + (screenPoint.y - drag.startScreen.y) / zoomNow,
-      });
+      const dx = (screenPoint.x - drag.startScreen.x) / zoomNow;
+      const dy = (screenPoint.y - drag.startScreen.y) / zoomNow;
+      if (drag.origins && Object.keys(drag.origins).length) {
+        // Every origin was captured at dragstart, so a multi-selection
+        // moves rigidly by the same delta (ink points included: their
+        // coordinates are absolute, unlike the element bbox).
+        updateElements(elementsRef.current.map((item) => {
+          const origin = drag.origins[item?.id];
+          if (!origin) return item;
+          const next = { ...item, x: origin.x + dx, y: origin.y + dy };
+          if (origin.type === 'ink' && Array.isArray(origin.points)) {
+            next.points = origin.points.map((point) => ({ x: point.x + dx, y: point.y + dy }));
+          }
+          return next;
+        }));
+      } else {
+        updateElement(drag.id, {
+          x: drag.origX + dx,
+          y: drag.origY + dy,
+        });
+      }
       return;
     }
     if (drag.kind === 'resize') {
@@ -616,27 +1433,185 @@ export default function CanvasWorkspace({
           points: drag.points,
           z: nextZ(elementsRef.current),
           ...(color ? { color } : {}),
+          inkStyle,
         });
-        const element = withCreationPageMeta(created, {
-          x: created.x, y: created.y, w: created.w, h: created.h,
+        const inked = created && typeof created === 'object'
+          ? { ...created, inkStyle: typeof created.inkStyle === 'string' ? created.inkStyle : inkStyle }
+          : created;
+        const element = withCreationPageMeta(inked, {
+          x: inked.x, y: inked.y, w: inked.w, h: inked.h,
         });
         updateElements([...elementsRef.current, element]);
-        setSelectedId(element.id);
+        selectSingle(element.id);
       }
     }
   }
 
   function onElementDoubleClick(event, element) {
     if (readOnly) return;
-    if (element.type !== 'text' && element.type !== 'sticky') return;
+    if (
+      element.type !== 'text' && element.type !== 'sticky'
+      && element.type !== 'link' && element.type !== 'table'
+    ) return;
     event.stopPropagation();
-    setSelectedId(element.id);
+    selectSingle(element.id);
     setTool('select');
     setEditingId(element.id);
   }
 
   function onTextChange(element, text) {
     updateElement(element.id, { text });
+  }
+
+  /** Recompute stored tags for one element and emit through the central path. */
+  function refreshElementTags(elementId) {
+    const current = elementsRef.current.find((item) => item?.id === elementId);
+    if (!current || current.type === 'pdf-page') return;
+    const tagged = withTagsForElement(current);
+    if (!tagged || tagged === current) return;
+    updateElements(elementsRef.current.map((item) => (item.id === elementId ? tagged : item)));
+  }
+
+  /** Leaving edit mode is the commit point: stored tags refresh here. */
+  function commitEditing(elementId) {
+    if (!readOnly) refreshElementTags(elementId);
+    setEditingId(null);
+  }
+
+  function toggleTaskInElement(element, taskIndex, checked) {
+    if (readOnly || !element) return;
+    const current = elementsRef.current.find((item) => item?.id === element.id) || element;
+    const nextText = toggleMarkdownTaskAdapter(
+      typeof current.text === 'string' ? current.text : '',
+      taskIndex,
+      checked,
+    );
+    if (typeof nextText !== 'string') return;
+    updateElements(elementsRef.current.map((item) => (
+      item.id === element.id ? withTagsForElement({ ...item, text: nextText }) : item
+    )));
+  }
+
+  function getSelectedElementIds() {
+    return elementsRef.current
+      .filter((item) => item && selectedIdsRef.current.has(item.id) && item.type !== 'pdf-page')
+      .map((item) => item.id);
+  }
+
+  function handleDuplicateSelection() {
+    if (readOnly) return;
+    const ids = getSelectedElementIds();
+    if (!ids.length) return;
+    const duplicated = duplicateElementsAdapter(elementsRef.current, ids, 28, 28);
+    if (!duplicated?.elements?.length || !duplicated?.newIds?.length) return;
+    updateElements(duplicated.elements);
+    selectIds(duplicated.newIds);
+  }
+
+  function handleAlignSelection(mode) {
+    if (readOnly) return;
+    const ids = getSelectedElementIds();
+    if (ids.length < 2) return;
+    const next = alignElementsAdapter(elementsRef.current, ids, mode);
+    if (Array.isArray(next)) updateElements(next);
+  }
+
+  function handleDistributeSelection() {
+    if (readOnly) return;
+    const ids = getSelectedElementIds();
+    if (ids.length < 3) return;
+    const next = distributeElementsAdapter(elementsRef.current, ids, 'x');
+    if (Array.isArray(next)) updateElements(next);
+  }
+
+  function handleDeleteSelection() {
+    if (readOnly) return;
+    deleteElements(getSelectedElementIds());
+  }
+
+  function goToFindMatchAt(ids, index) {
+    if (!ids?.length) return;
+    const wrapped = ((index % ids.length) + ids.length) % ids.length;
+    setFindIndex(wrapped);
+    const element = elementsRef.current.find((item) => item?.id === ids[wrapped]);
+    if (!element) return;
+    const viewport = viewportRef.current;
+    if (viewport) {
+      const nextPan = panToCenterElement({
+        viewport: { w: viewport.clientWidth, h: viewport.clientHeight },
+        zoom: zoomRef.current,
+        element,
+      });
+      if (nextPan) applyView(nextPan, zoomRef.current);
+    }
+    selectSingle(element.id);
+  }
+
+  function stepFind(direction) {
+    const ids = findInCanvasAdapter(elementsRef.current, findQuery);
+    if (!ids.length) return;
+    const current = Math.min(Math.max(findIndex, 0), ids.length - 1);
+    goToFindMatchAt(ids, current + direction);
+  }
+
+  function restoreTextareaSelection(result) {
+    const node = editingTextareaRef.current;
+    if (!node || !result) return;
+    const restore = () => {
+      try {
+        node.focus({ preventScroll: true });
+        node.setSelectionRange(result.selStart, result.selEnd);
+      } catch {
+        // The textarea may be unmounted (read-only flip); selection restore
+        // is best-effort and never blocks the edit already applied.
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore);
+    else restore();
+  }
+
+  function applyTextFormatting(element, kind) {
+    if (readOnly || !element) return;
+    const current = elementsRef.current.find((item) => item?.id === element.id) || element;
+    const text = typeof current.text === 'string' ? current.text : '';
+    const node = editingTextareaRef.current;
+    const start = node && typeof node.selectionStart === 'number' ? node.selectionStart : text.length;
+    const end = node && typeof node.selectionEnd === 'number' ? node.selectionEnd : text.length;
+    let result = null;
+    if (kind === 'bold') result = applyMarkdownWrapAdapter(text, start, end, '**');
+    else if (kind === 'italic') result = applyMarkdownWrapAdapter(text, start, end, '*');
+    else if (kind === 'code') result = applyMarkdownWrapAdapter(text, start, end, '`');
+    else if (kind === 'list') result = toggleListPrefixAdapter(text, start, end, '- ');
+    else if (kind === 'task') result = toggleListPrefixAdapter(text, start, end, '- [ ] ');
+    else if (kind === 'link') {
+      const selected = text.slice(start, end).trim() || 'label';
+      const insertion = `[${selected}](https://)`;
+      const urlStart = start + selected.length + 3;
+      result = {
+        text: `${text.slice(0, start)}${insertion}${text.slice(end)}`,
+        selStart: urlStart,
+        selEnd: urlStart + 'https://'.length,
+      };
+    }
+    if (!result || typeof result.text !== 'string') return;
+    onTextChange(element, result.text);
+    restoreTextareaSelection(result);
+  }
+
+  function updateTableCell(element, rowIndex, colIndex, value) {
+    if (readOnly || !element) return;
+    const current = elementsRef.current.find((item) => item?.id === element.id) || element;
+    const rows = normalizeTableRows(current.rows).map((row, rowIdx) => (
+      rowIdx === rowIndex
+        ? row.map((cell, colIdx) => (colIdx === colIndex ? value : cell))
+        : row
+    ));
+    updateElement(element.id, { rows });
+  }
+
+  function updateTableRows(element, nextRows) {
+    if (readOnly || !element) return;
+    updateElement(element.id, { rows: normalizeTableRows(nextRows) });
   }
 
   function handleImageFile(event) {
@@ -651,7 +1626,7 @@ export default function CanvasWorkspace({
       });
       const element = withCreationPageMeta(created);
       updateElements([...elementsRef.current, element]);
-      setSelectedId(element.id);
+      selectSingle(element.id);
       onNotice?.('Image trop volumineuse : 256 Ko maximum. Une note a été ajoutée à la place.');
       return;
     }
@@ -666,7 +1641,7 @@ export default function CanvasWorkspace({
       });
       const element = withCreationPageMeta(created);
       updateElements([...elementsRef.current, element]);
-      setSelectedId(element.id);
+      selectSingle(element.id);
       setTool('select');
     };
     reader.readAsDataURL(file);
@@ -707,34 +1682,297 @@ export default function CanvasWorkspace({
 
   const selectedElement = elements.find((item) => item.id === selectedId) ?? null;
   const activeColor = selectedElement?.color ?? color;
-  const gridStep = Math.max(24 * zoom, 1);
+  // One shared cell for every background pattern: 28px at zoom 1, offset by
+  // the pan modulo the cell so the pattern stays glued to the world.
+  const gridStep = Math.max(28 * zoom, 1);
   const inkStroke = color || '#14251f';
   const sorted = sortByZ(elements);
 
+  const findMatchIds = useMemo(
+    () => (findOpen && findQuery.trim() ? findInCanvasAdapter(elements, findQuery) : []),
+    [elements, findOpen, findQuery],
+  );
+  const findMatchIdSet = useMemo(() => new Set(findMatchIds), [findMatchIds]);
+  const activeFindIndex = findMatchIds.length
+    ? Math.min(Math.max(findIndex, 0), findMatchIds.length - 1)
+    : 0;
+
+  // Cycling through matches resets whenever the query (or the canvas under
+  // it) changes; the clamp above keeps the counter valid in between.
+  useEffect(() => {
+    setFindIndex(0);
+  }, [elements, findQuery]);
+
+  const viewportBackgroundStyle = (() => {
+    const offsetX = `${positiveMod(pan.x, gridStep)}px`;
+    const offsetY = `${positiveMod(pan.y, gridStep)}px`;
+    const size = `${gridStep}px ${gridStep}px`;
+    const lineColor = 'var(--notes-dot, rgba(20, 37, 31, 0.18))';
+    if (resolvedBackground === 'blank') {
+      return { backgroundImage: 'none', backgroundSize: size, backgroundPosition: `${offsetX} ${offsetY}` };
+    }
+    if (resolvedBackground === 'grid') {
+      return {
+        backgroundImage: `linear-gradient(to right, ${lineColor} 1px, transparent 1px), linear-gradient(to bottom, ${lineColor} 1px, transparent 1px)`,
+        backgroundSize: size,
+        backgroundPosition: `${offsetX} ${offsetY}`,
+      };
+    }
+    if (resolvedBackground === 'lines') {
+      return {
+        backgroundImage: `linear-gradient(to bottom, ${lineColor} 1px, transparent 1px)`,
+        backgroundSize: size,
+        backgroundPosition: `${offsetX} ${offsetY}`,
+      };
+    }
+    return {
+      backgroundImage: 'radial-gradient(circle, var(--notes-dot, rgba(20, 37, 31, 0.18)) 1px, transparent 1.5px)',
+      backgroundSize: size,
+      backgroundPosition: `${offsetX} ${offsetY}`,
+    };
+  })();
+
+  function renderTags(element) {
+    const tags = Array.isArray(element?.tags)
+      ? element.tags.map((tag) => String(tag ?? '')).filter(Boolean)
+      : [];
+    if (!tags.length) return null;
+    return (
+      <div className="notes-tags">
+        {tags.map((tag, index) => (
+          <span key={`${tag}-${index}`} className="notes-tag">
+            {tag.startsWith('#') ? tag : `#${tag}`}
+          </span>
+        ))}
+      </div>
+    );
+  }
+
   function renderElementBody(element) {
     const isEditing = editingId === element.id && !readOnly;
+    const isPrimarySelected = selectedId === element.id;
     if (element.type === 'text' || element.type === 'sticky') {
       if (isEditing) {
+        const formatButtons = [
+          ['Gras', 'bold'],
+          ['Italique', 'italic'],
+          ['Code', 'code'],
+          ['Puces', 'list'],
+          ['À cocher', 'task'],
+          ['Lien', 'link'],
+        ];
         return (
-          <textarea
-            className="notes-element-textarea"
-            value={element.text || ''}
-            placeholder="Écrire…"
-            aria-label={element.type === 'sticky' ? 'Contenu du post-it' : 'Contenu du texte'}
-            autoFocus
-            onChange={(event) => onTextChange(element, event.target.value)}
-            onPointerDown={(event) => event.stopPropagation()}
-            onBlur={() => setEditingId(null)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') event.currentTarget.blur();
-            }}
-          />
+          <>
+            <div
+              className="notes-format-bar"
+              onPointerDown={(event) => event.stopPropagation()}
+            >
+              {formatButtons.map(([label, kind]) => (
+                <button
+                  key={kind}
+                  type="button"
+                  className="notes-format-button"
+                  aria-label={label}
+                  title={label}
+                  onPointerDown={(event) => {
+                    // Keep the textarea (and its selection) alive: blurring
+                    // here would unmount this bar before the click lands.
+                    event.preventDefault();
+                    event.stopPropagation();
+                  }}
+                  onClick={() => applyTextFormatting(element, kind)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <textarea
+              ref={editingTextareaRef}
+              className="notes-element-textarea"
+              value={element.text || ''}
+              placeholder="Écrire…"
+              aria-label={element.type === 'sticky' ? 'Contenu du post-it' : 'Contenu du texte'}
+              autoFocus
+              onChange={(event) => onTextChange(element, event.target.value)}
+              onPointerDown={(event) => event.stopPropagation()}
+              onBlur={() => commitEditing(element.id)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') event.currentTarget.blur();
+              }}
+            />
+          </>
         );
       }
       return (
-        <div className="notes-element-text">
-          {element.text || <span className="notes-element-placeholder">Texte…</span>}
-        </div>
+        <>
+          {element.text ? (
+            <MarkdownText
+              text={element.text}
+              className="notes-element-text"
+              onToggleTask={readOnly
+                ? undefined
+                : (taskIndex, checked) => toggleTaskInElement(element, taskIndex, checked)}
+            />
+          ) : (
+            <div className="notes-element-text">
+              <span className="notes-element-placeholder">Texte…</span>
+            </div>
+          )}
+          {renderTags(element)}
+        </>
+      );
+    }
+    if (element.type === 'table') {
+      const rows = normalizeTableRows(element.rows);
+      const columnCount = rows[0]?.length || 0;
+      const editableCells = !readOnly && (isEditing || isPrimarySelected);
+      return (
+        <>
+          <table className="notes-table" aria-label="Tableau">
+            <tbody>
+              {rows.map((row, rowIndex) => (
+                <tr key={rowIndex}>
+                  {row.map((cell, colIndex) => (
+                    <td key={colIndex}>
+                      {editableCells ? (
+                        <textarea
+                          rows={1}
+                          value={cell}
+                          aria-label={`Cellule ${rowIndex + 1}, ${colIndex + 1}`}
+                          onChange={(event) => updateTableCell(element, rowIndex, colIndex, event.target.value)}
+                          onPointerDown={(event) => event.stopPropagation()}
+                          onBlur={() => refreshElementTags(element.id)}
+                        />
+                      ) : (cell || '')}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {isPrimarySelected && !readOnly ? (
+            <div
+              className="notes-table-actions"
+              onPointerDown={(event) => event.stopPropagation()}
+            >
+              <button
+                type="button"
+                aria-label="+ Ligne"
+                title="+ Ligne"
+                disabled={rows.length >= TABLE_MAX_ROWS}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  updateTableRows(element, [...rows, Array.from({ length: columnCount || 3 }, () => '')]);
+                }}
+              >
+                + Ligne
+              </button>
+              <button
+                type="button"
+                aria-label="+ Colonne"
+                title="+ Colonne"
+                disabled={columnCount >= TABLE_MAX_COLS}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  updateTableRows(element, rows.map((row) => [...row, '']));
+                }}
+              >
+                + Colonne
+              </button>
+              <button
+                type="button"
+                aria-label="Supprimer ligne"
+                title="Supprimer ligne"
+                disabled={rows.length <= 1}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  updateTableRows(element, rows.slice(0, -1));
+                }}
+              >
+                Supprimer ligne
+              </button>
+              <button
+                type="button"
+                aria-label="Supprimer colonne"
+                title="Supprimer colonne"
+                disabled={columnCount <= 1}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  updateTableRows(element, rows.map((row) => row.slice(0, -1)));
+                }}
+              >
+                Supprimer colonne
+              </button>
+            </div>
+          ) : null}
+        </>
+      );
+    }
+    if (element.type === 'link') {
+      const url = typeof element.url === 'string' ? element.url : '';
+      const title = typeof element.title === 'string' ? element.title : '';
+      const showEditor = !readOnly && (isPrimarySelected || isEditing);
+      if (showEditor) {
+        return (
+          <div
+            className="notes-link-editor"
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            <label>
+              <span>URL</span>
+              <input
+                type="text"
+                inputMode="url"
+                value={url}
+                placeholder="https://"
+                aria-label="URL du lien"
+                autoFocus={isEditing}
+                onChange={(event) => updateElement(element.id, { url: event.target.value })}
+                onPointerDown={(event) => event.stopPropagation()}
+                onBlur={() => refreshElementTags(element.id)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') event.currentTarget.blur();
+                }}
+              />
+            </label>
+            <label>
+              <span>Titre</span>
+              <input
+                type="text"
+                value={title}
+                placeholder="Titre du lien"
+                aria-label="Titre du lien"
+                onChange={(event) => updateElement(element.id, { title: event.target.value })}
+                onPointerDown={(event) => event.stopPropagation()}
+                onBlur={() => refreshElementTags(element.id)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') event.currentTarget.blur();
+                }}
+              />
+            </label>
+          </div>
+        );
+      }
+      const info = readLinkInfo(url);
+      if (!info.valid) {
+        return (
+          <div className="notes-link-card" title={url || undefined}>
+            <span>Lien invalide</span>
+          </div>
+        );
+      }
+      return (
+        <a
+          className="notes-link-card"
+          href={url}
+          target="_blank"
+          rel="noreferrer noopener"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <FiExternalLink aria-hidden="true" />
+          <span>{title || url}</span>
+          {info.host ? <span>{info.host}</span> : null}
+        </a>
       );
     }
     if (element.type === 'shape' && element.shapeKind === 'arrow') {
@@ -815,16 +2053,13 @@ export default function CanvasWorkspace({
         role="region"
         aria-label="Canvas de notes"
         data-tool={tool}
+        data-background={resolvedBackground}
         data-panning={panning || undefined}
         onPointerDown={onViewportPointerDown}
         onPointerMove={onViewportPointerMove}
         onPointerUp={endPointer}
         onPointerCancel={endPointer}
-        style={{
-          backgroundImage: 'radial-gradient(circle, var(--notes-dot, rgba(20, 37, 31, 0.18)) 1px, transparent 1.5px)',
-          backgroundSize: `${gridStep}px ${gridStep}px`,
-          backgroundPosition: `${positiveMod(pan.x, gridStep)}px ${positiveMod(pan.y, gridStep)}px`,
-        }}
+        style={viewportBackgroundStyle}
       >
         <div
           className="notes-world"
@@ -853,25 +2088,35 @@ export default function CanvasWorkspace({
           >
             {sorted.filter((element) => element.type === 'ink').map((element) => {
               const points = Array.isArray(element.points) ? element.points : [];
-              const isSelected = selectedId === element.id;
+              const isHighlighter = element.inkStyle === 'highlighter';
+              const isFindMatch = findMatchIdSet.has(element.id);
+              const isMultiSelected = selectedIds.has(element.id) && selectedId !== element.id;
               return (
-                <g key={element.id}>
+                <g
+                  key={element.id}
+                  className={[
+                    isMultiSelected ? 'is-multi-selected' : '',
+                    isFindMatch ? 'is-find-match' : '',
+                  ].filter(Boolean).join(' ') || undefined}
+                >
                   <polyline
                     points={points.map((point) => `${point.x},${point.y}`).join(' ')}
                     fill="none"
                     stroke={element.color || '#14251f'}
-                    strokeWidth={isSelected ? 4 : 3}
+                    strokeWidth={isHighlighter ? 14 : 3}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                     style={{
                       pointerEvents: 'stroke',
                       cursor: readOnly ? 'default' : 'pointer',
-                      opacity: element.status === 'needs-review' ? 0.55 : undefined,
+                      opacity: isHighlighter
+                        ? 0.35
+                        : (element.status === 'needs-review' ? 0.55 : 1),
                     }}
                     onPointerDown={(event) => onElementPointerDown(event, element)}
                   />
                   {points.length === 1 ? (
-                    <circle cx={points[0].x} cy={points[0].y} r={2} fill={element.color || '#14251f'} />
+                    <circle cx={points[0].x} cy={points[0].y} r={isHighlighter ? 7 : 2} fill={element.color || '#14251f'} opacity={isHighlighter ? 0.35 : 1} />
                   ) : null}
                 </g>
               );
@@ -881,20 +2126,25 @@ export default function CanvasWorkspace({
                 points={draftPoints.map((point) => `${point.x},${point.y}`).join(' ')}
                 fill="none"
                 stroke={inkStroke}
-                strokeWidth="3"
+                strokeWidth={inkStyle === 'highlighter' ? 14 : 3}
                 strokeLinecap="round"
                 strokeLinejoin="round"
+                opacity={inkStyle === 'highlighter' ? 0.35 : 1}
               />
             ) : null}
           </svg>
 
           {sorted.filter((element) => element.type !== 'ink' && element.type !== 'pdf-page').map((element) => {
             const isSelected = selectedId === element.id;
+            const isMultiSelected = selectedIds.has(element.id) && !isSelected;
+            const isFindMatch = findMatchIdSet.has(element.id);
             const className = [
               'notes-element',
               `notes-element--${element.type}`,
               element.type === 'shape' ? `notes-element--shape-${element.shapeKind || 'rect'}` : '',
               isSelected ? 'is-selected' : '',
+              isMultiSelected ? 'is-multi-selected' : '',
+              isFindMatch ? 'is-find-match' : '',
             ].filter(Boolean).join(' ');
             return (
               <div
@@ -962,6 +2212,85 @@ export default function CanvasWorkspace({
         )}
       </div>
 
+      {findOpen ? (
+        <div className="notes-find-bar" role="search" aria-label="Rechercher dans le canvas">
+          <input
+            className="notes-find-input"
+            type="text"
+            value={findQuery}
+            placeholder="Rechercher dans le canvas…"
+            aria-label="Rechercher dans le canvas"
+            autoFocus
+            onChange={(event) => {
+              const value = event.target.value;
+              setFindQuery(value);
+              setFindIndex(0);
+              const ids = findInCanvasAdapter(elementsRef.current, value);
+              if (ids.length) goToFindMatchAt(ids, 0);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                setFindOpen(false);
+                event.currentTarget.blur();
+              } else if (event.key === 'Enter') {
+                event.preventDefault();
+                stepFind(event.shiftKey ? -1 : 1);
+              }
+            }}
+          />
+          <span aria-live="polite">
+            {findMatchIds.length ? `${activeFindIndex + 1}/${findMatchIds.length}` : '0/0'}
+          </span>
+          <button
+            type="button"
+            aria-label="Résultat précédent"
+            title="Résultat précédent"
+            disabled={!findMatchIds.length}
+            onClick={() => stepFind(-1)}
+          >
+            <FiChevronUp aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label="Résultat suivant"
+            title="Résultat suivant"
+            disabled={!findMatchIds.length}
+            onClick={() => stepFind(1)}
+          >
+            <FiChevronDown aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label="Fermer la recherche"
+            title="Fermer la recherche"
+            onClick={() => setFindOpen(false)}
+          >
+            <FiX aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
+
+      {!readOnly && selectedIds.size > 1 ? (
+        <div className="notes-selection-bar" role="toolbar" aria-label="Actions sur la sélection">
+          <button type="button" className="notes-selection-button" onClick={handleDuplicateSelection}>
+            Dupliquer
+          </button>
+          <button type="button" className="notes-selection-button" onClick={() => handleAlignSelection('left')}>
+            Aligner à gauche
+          </button>
+          <button type="button" className="notes-selection-button" onClick={() => handleAlignSelection('top')}>
+            Aligner en haut
+          </button>
+          <button type="button" className="notes-selection-button" onClick={handleDistributeSelection}>
+            Répartir
+          </button>
+          <button type="button" className="notes-selection-button" onClick={handleDeleteSelection}>
+            Supprimer
+          </button>
+        </div>
+      ) : null}
+
       <div className="notes-toolbar" role="toolbar" aria-label="Outils de notes">
         <button type="button" className="notes-tool-button" aria-pressed={tool === 'select'} aria-label="Sélection" title="Sélection" onClick={() => setTool('select')}>
           <FiMousePointer aria-hidden="true" />
@@ -980,6 +2309,22 @@ export default function CanvasWorkspace({
         </button>
         <button type="button" className="notes-tool-button" aria-pressed={tool === 'ink'} aria-label="Dessin" title="Dessin" disabled={readOnly} onClick={() => setTool('ink')}>
           <FiPenTool aria-hidden="true" />
+        </button>
+        {tool === 'ink' && !readOnly ? (
+          <div className="notes-ink-style" role="group" aria-label="Style d’encre">
+            <button type="button" aria-pressed={inkStyle === 'pen'} onClick={() => setInkStyle('pen')}>
+              Stylo
+            </button>
+            <button type="button" aria-pressed={inkStyle === 'highlighter'} onClick={() => setInkStyle('highlighter')}>
+              Surligneur
+            </button>
+          </div>
+        ) : null}
+        <button type="button" className="notes-tool-button" aria-pressed={tool === 'table'} aria-label="Tableau" title="Tableau" disabled={readOnly} onClick={() => setTool('table')}>
+          <FiGrid aria-hidden="true" />
+        </button>
+        <button type="button" className="notes-tool-button" aria-pressed={tool === 'link'} aria-label="Lien" title="Lien" disabled={readOnly} onClick={() => setTool('link')}>
+          <FiLink aria-hidden="true" />
         </button>
         <button type="button" className="notes-tool-button" aria-label="Image" title="Image" disabled={readOnly} onClick={openImagePicker}>
           <FiImage aria-hidden="true" />

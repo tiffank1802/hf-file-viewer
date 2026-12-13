@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { FiFileText, FiHome, FiMoreHorizontal, FiPlus, FiSearch, FiTrash2, FiX } from 'react-icons/fi';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FiChevronDown, FiFileText, FiHome, FiMoreHorizontal, FiPlus, FiSearch, FiTrash2, FiX } from 'react-icons/fi';
 import { useAuth } from '../hooks/useAuth.js';
 import { pendingAnnotationItems } from '../reader/useReaderAnnotations.js';
 import { listPDFAnnotations } from '../services/annotations.js';
@@ -23,8 +23,14 @@ import {
 import { readPendingMutations, removeMutation } from '../services/mutationQueue.js';
 import { fetchPDFRevision, hashPDFBytes } from '../services/reader.js';
 import { isTauriRuntime } from '../utils/runtime.js';
-import { layoutPdfPages, pdfAnnotationToElements, stripPdfPageImages } from './canvasModel.js';
+// Namespace import (not named) so this file still builds against a
+// canvasModel that predates applyTemplate (parallel workstream): the
+// template helpers below read it optionally and degrade to blank pages
+// when it is absent.
+import * as canvasModel from './canvasModel.js';
 import CanvasWorkspace from './CanvasWorkspace.jsx';
+
+const { layoutPdfPages, pdfAnnotationToElements, stripPdfPageImages } = canvasModel;
 
 /**
  * Notes route shell (/notes, /notes/:id, /notes?path=<documentPath>).
@@ -37,6 +43,107 @@ import CanvasWorkspace from './CanvasWorkspace.jsx';
  */
 
 const SAVE_DEBOUNCE_MS = 800;
+
+const DEFAULT_SECTION = 'Notes';
+const DEFAULT_BACKGROUND = 'dots';
+const NOTES_SECTIONS_STORAGE_KEY = 'enise-notes-sections';
+
+/** Page background choices (CanvasWorkspace `background` prop values). */
+const BACKGROUND_CHOICES = [
+  ['blank', 'Aucun'],
+  ['dots', 'Points'],
+  ['grid', 'Grille'],
+  ['lines', 'Lignes'],
+];
+
+/** Template menu entries: [canvasModel template kind, French label]. */
+const TEMPLATE_CHOICES = [
+  ['lined', 'Page lignée'],
+  ['cornell', 'Cornell'],
+  ['meeting', 'Réunion'],
+  ['blank', 'Page blanche'],
+];
+
+/** Direct template shortcuts shown in the empty state. */
+const EMPTY_STATE_TEMPLATE_CHOICES = [
+  ['lined', 'Lignée'],
+  ['cornell', 'Cornell'],
+  ['meeting', 'Réunion'],
+];
+
+/**
+ * Section label for a canvas: a missing/blank section and any casing of
+ * the default fall back to the canonical 'Notes' tab, so server values
+ * like 'notes' never produce a duplicate tab.
+ */
+function canonicalSection(value) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (!name || name.toLowerCase() === DEFAULT_SECTION.toLowerCase()) return DEFAULT_SECTION;
+  return name;
+}
+
+/**
+ * Empty sections created in-session (no canvas in them yet) persist only
+ * as a plain name list; sections that carry canvases are derived from
+ * the canvases list itself, so this list is just the union's extra part.
+ */
+function loadKnownSections() {
+  try {
+    const raw = window.localStorage.getItem(NOTES_SECTIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set();
+    const names = [];
+    for (const entry of parsed) {
+      if (typeof entry !== 'string') continue;
+      const name = entry.trim().slice(0, 60);
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      names.push(name);
+      if (names.length >= 100) break;
+    }
+    return names;
+  } catch {
+    // Blocked/unavailable storage: known sections simply stay in-session.
+    return [];
+  }
+}
+
+let templateIdCounter = 0;
+
+/** Unique element id handed to canvasModel templates as idFactory. */
+function makeTemplateElementId() {
+  const cryptoObject = globalThis.crypto;
+  if (cryptoObject && typeof cryptoObject.randomUUID === 'function') {
+    try {
+      return cryptoObject.randomUUID();
+    } catch {
+      // Fall through to the timestamp/counter fallback below.
+    }
+  }
+  templateIdCounter += 1;
+  return `el-${Date.now().toString(36)}-${templateIdCounter.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Elements for a template kind, or [] for a blank page / a canvasModel
+ * without applyTemplate yet (parallel workstream): template creation
+ * then degrades to a plain blank canvas instead of failing.
+ */
+function templateElementsFor(kind) {
+  if (!kind || kind === 'blank') return [];
+  const applyTemplate = canvasModel.applyTemplate;
+  if (typeof applyTemplate !== 'function') return [];
+  try {
+    const elements = applyTemplate(kind, { idFactory: makeTemplateElementId });
+    return Array.isArray(elements) ? elements : [];
+  } catch {
+    return [];
+  }
+}
 
 /** Basename of a bucket path, for document-linked canvas subtitles. */
 function documentBasename(path) {
@@ -112,6 +219,18 @@ export default function NotesApp() {
   const [notesMenuOpen, setNotesMenuOpen] = useState(false);
   const [notesMenuDeleteArmed, setNotesMenuDeleteArmed] = useState(false);
   const notesMenuRef = useRef(null);
+  // Sections (OneNote-style tabs): knownSections holds names created
+  // locally that may carry no canvas yet; the full tab list is derived
+  // below from canvases ∪ knownSections. newSectionDraft is null when
+  // the inline input is hidden, otherwise its current text (mirrored
+  // into a ref so Enter/Escape can settle it synchronously before the
+  // blur commit fires).
+  const [knownSections, setKnownSections] = useState(loadKnownSections);
+  const [activeSection, setActiveSection] = useState(DEFAULT_SECTION);
+  const [newSectionDraft, setNewSectionDraft] = useState(null);
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const newSectionDraftRef = useRef(null);
+  const templateMenuRef = useRef(null);
 
   useEffect(() => {
     if (!notesMenuOpen) return undefined;
@@ -136,10 +255,101 @@ export default function NotesApp() {
     };
   }, [notesMenuOpen]);
 
+  // Same outside-click / Escape pattern as the note menu above.
+  useEffect(() => {
+    if (!templateMenuOpen) return undefined;
+    const onPointerDown = (event) => {
+      if (!templateMenuRef.current?.contains(event.target)) {
+        setTemplateMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setTemplateMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [templateMenuOpen]);
+
   useEffect(() => {
     setNotesMenuOpen(false);
     setNotesMenuDeleteArmed(false);
+    setTemplateMenuOpen(false);
   }, [currentCanvas?.id]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(NOTES_SECTIONS_STORAGE_KEY, JSON.stringify(knownSections));
+    } catch {
+      // Blocked/unavailable storage: known sections stay in-session only.
+    }
+  }, [knownSections]);
+
+  /**
+   * Tab list: 'Notes' always first, then canvas-carrying sections by
+   * most recent updatedAt desc, then locally-known empty sections in
+   * creation order. Canvas sections dedupe exactly (server casing is
+   * preserved); known names dedupe case-insensitively against the tabs
+   * already present.
+   */
+  const sections = useMemo(() => {
+    const latestBySection = new Map();
+    for (const item of canvases) {
+      const name = canonicalSection(item.section);
+      const at = Date.parse(item.updatedAt) || 0;
+      if (at > (latestBySection.get(name) || 0)) latestBySection.set(name, at);
+      else if (!latestBySection.has(name)) latestBySection.set(name, at);
+    }
+    const derived = [...latestBySection.entries()]
+      .filter(([name]) => name !== DEFAULT_SECTION)
+      .sort((a, b) => b[1] - a[1])
+      .map(([name]) => name);
+    const union = [DEFAULT_SECTION, ...derived];
+    for (const name of knownSections) {
+      const canonical = canonicalSection(name);
+      if (!union.some((section) => section.toLowerCase() === canonical.toLowerCase())) {
+        union.push(canonical);
+      }
+    }
+    return union;
+  }, [canvases, knownSections]);
+
+  const effectiveActiveSection = sections.includes(activeSection) ? activeSection : DEFAULT_SECTION;
+
+  function setNewSectionDraftValue(value) {
+    newSectionDraftRef.current = value;
+    setNewSectionDraft(value);
+  }
+
+  /**
+   * Commit the inline new-section input (Enter or blur): trimmed,
+   * non-empty and at most 60 chars; a case-insensitive duplicate just
+   * activates the existing tab instead of creating a second one.
+   */
+  function commitNewSection() {
+    const raw = newSectionDraftRef.current;
+    if (raw == null) return;
+    setNewSectionDraftValue(null);
+    const name = String(raw).trim().slice(0, 60);
+    if (!name) return;
+    const existing = sections.find((section) => section.toLowerCase() === name.toLowerCase());
+    if (existing) {
+      setActiveSection(existing);
+      return;
+    }
+    setKnownSections((previous) => (
+      previous.some((section) => section.toLowerCase() === name.toLowerCase())
+        ? previous
+        : [...previous, name]
+    ));
+    setActiveSection(name);
+  }
 
   const saveTimerRef = useRef(null);
   const scheduledForRef = useRef(null);
@@ -183,7 +393,15 @@ export default function NotesApp() {
         currentCanvasRef.current = detail.canvas;
         setCurrentCanvas((previous) => (
           previous && String(previous.id) === String(detail.oldId)
-            ? { ...detail.canvas, title: previous.title ?? detail.canvas.title, elements: previous.elements ?? detail.canvas.elements }
+            ? {
+              ...detail.canvas,
+              title: previous.title ?? detail.canvas.title,
+              elements: previous.elements ?? detail.canvas.elements,
+              // A remapped server canvas may not echo section/background
+              // yet: keep the values the local snapshot already carried.
+              section: previous.section ?? detail.canvas.section,
+              background: previous.background ?? detail.canvas.background,
+            }
             : previous
         ));
       }
@@ -365,12 +583,27 @@ export default function NotesApp() {
           // Adopt server metadata without clobbering newer local edits.
           setCurrentCanvas((previous) => (
             previous && String(previous.id) === String(snapshot.id)
-              ? { ...serverCanvas, title: previous.title, elements: previous.elements }
+              ? {
+                ...serverCanvas,
+                title: previous.title,
+                elements: previous.elements,
+                // The snapshot is authoritative for these fields: older
+                // servers/canvas APIs may not echo them back yet.
+                section: snapshot.section ?? serverCanvas.section,
+                background: snapshot.background ?? serverCanvas.background,
+              }
               : previous
           ));
           setCanvases((previous) => previous.map((item) => (
             String(item.id) === String(snapshot.id)
-              ? { ...item, title: serverCanvas.title ?? item.title, updatedAt: serverCanvas.updatedAt ?? item.updatedAt, local: false }
+              ? {
+                ...item,
+                title: serverCanvas.title ?? item.title,
+                updatedAt: serverCanvas.updatedAt ?? item.updatedAt,
+                section: snapshot.section ?? serverCanvas.section ?? item.section,
+                background: snapshot.background ?? serverCanvas.background ?? item.background,
+                local: false,
+              }
               : item
           )));
         }
@@ -402,7 +635,15 @@ export default function NotesApp() {
       if (!exists) return sortByUpdatedAtDesc([snapshot, ...previous]);
       return sortByUpdatedAtDesc(previous.map((item) => (
         String(item.id) === String(snapshot.id)
-          ? { ...item, title: snapshot.title, updatedAt: snapshot.updatedAt }
+          ? {
+            ...item,
+            title: snapshot.title,
+            updatedAt: snapshot.updatedAt,
+            // Snapshots spread the full canvas, so section/background ride
+            // along on every autosave; mirror them into the list row too.
+            section: snapshot.section ?? item.section,
+            background: snapshot.background ?? item.background,
+          }
           : item
       )));
     });
@@ -411,6 +652,15 @@ export default function NotesApp() {
 
   const currentCanvasId = currentCanvas?.id ?? null;
   const currentDocumentPath = currentCanvas?.documentPath || null;
+
+  // Opening a canvas (list click, deep link, ?path=) activates its
+  // section tab. Keyed by canvas id only: manually switching tabs while
+  // a canvas stays open must not bounce back, and moving the open
+  // canvas to another section sets the tab explicitly in that handler.
+  useEffect(() => {
+    if (!currentCanvasId) return;
+    setActiveSection(canonicalSection(currentCanvasRef.current?.section));
+  }, [currentCanvasId]);
 
   /**
    * Lazily load the pdf.js proxy for a document and cache the promise per
@@ -661,24 +911,88 @@ export default function NotesApp() {
     applyCanvasSnapshot({ ...current, title, updatedAt: new Date().toISOString() });
   }
 
-  async function handleCreate() {
+  /**
+   * Move the open canvas to another section. Goes through persistCanvas
+   * (which saves a PDF-stripped copy via saveCanvasSmart carrying the
+   * section field) rather than a bare saveCanvasSmart call, so loaded
+   * pdf-page images never reach the payload.
+   */
+  async function handleSectionChange(section) {
+    const current = currentCanvasRef.current;
+    if (!current) return;
+    const nextSection = canonicalSection(section);
+    const snapshot = { ...current, section: nextSection, updatedAt: new Date().toISOString() };
+    currentCanvasRef.current = snapshot;
+    setCurrentCanvas(snapshot);
+    setCanvases((previous) => previous.map((item) => (
+      String(item.id) === String(snapshot.id)
+        ? { ...item, section: nextSection, updatedAt: snapshot.updatedAt }
+        : item
+    )));
+    setActiveSection(nextSection);
+    setSaveState('pending');
+    await persistCanvas(snapshot);
+  }
+
+  /** Page background choice from the note menu; persisted like a move. */
+  async function handleBackgroundChange(background) {
+    const current = currentCanvasRef.current;
+    if (!current) return;
+    const snapshot = { ...current, background, updatedAt: new Date().toISOString() };
+    currentCanvasRef.current = snapshot;
+    setCurrentCanvas(snapshot);
+    setCanvases((previous) => previous.map((item) => (
+      String(item.id) === String(snapshot.id)
+        ? { ...item, background, updatedAt: snapshot.updatedAt }
+        : item
+    )));
+    setSaveState('pending');
+    await persistCanvas(snapshot);
+  }
+
+  /**
+   * Create a canvas in the active section, optionally from a template
+   * kind ('blank' from the main button; see TEMPLATE_CHOICES). The
+   * section/background are passed to createCanvas and stamped onto the
+   * returned object (and thus the local mirror) unconditionally:
+   * current canvasesApi generations ignore them on create (parallel
+   * workstream adds them), and the requested values — already canonical
+   * tab names — are authoritative for a brand-new canvas either way.
+   * Template elements replace the new canvas's elements and are saved
+   * immediately through the normal persist path.
+   */
+  async function handleCreate(templateKind = 'blank') {
+    const section = effectiveActiveSection;
+    const templateElements = templateElementsFor(templateKind);
     let canvas = null;
     if (isAuthenticated) {
       try {
-        const created = await createCanvas({ title: '' });
-        canvas = { ...created, elements: Array.isArray(created.elements) ? created.elements : [] };
+        const created = await createCanvas({ title: '', section, background: DEFAULT_BACKGROUND });
+        canvas = {
+          ...created,
+          section,
+          background: DEFAULT_BACKGROUND,
+          elements: Array.isArray(created.elements) && created.elements.length > 0
+            ? created.elements
+            : templateElements,
+        };
         writeLocalCanvas(canvas);
       } catch {
-        canvas = createLocalCanvas({ title: '' });
+        canvas = { ...createLocalCanvas({ title: '' }), section, background: DEFAULT_BACKGROUND, elements: templateElements };
+        writeLocalCanvas(canvas);
       }
     } else {
-      canvas = createLocalCanvas({ title: '' });
+      canvas = { ...createLocalCanvas({ title: '' }), section, background: DEFAULT_BACKGROUND, elements: templateElements };
+      writeLocalCanvas(canvas);
     }
     setCanvases((previous) => sortByUpdatedAtDesc([canvas, ...previous]));
     setSaveState('idle');
     navigateToCanvas(canvas.id);
     setCurrentCanvas(canvas);
     currentCanvasRef.current = canvas;
+    if (templateElements.length > 0) {
+      void persistCanvas({ ...canvas, elements: templateElements, updatedAt: new Date().toISOString() });
+    }
   }
 
   function handleSelectCanvas(id) {
@@ -724,14 +1038,23 @@ export default function NotesApp() {
     }
   }
 
-  const visibleCanvases = canvases.filter((item) => {
+  const sectionCanvases = canvases.filter((item) => canonicalSection(item.section) === effectiveActiveSection);
+  const sectionCounts = new Map();
+  for (const item of canvases) {
+    const name = canonicalSection(item.section);
+    sectionCounts.set(name, (sectionCounts.get(name) || 0) + 1);
+  }
+
+  const visibleCanvases = sectionCanvases.filter((item) => {
     const query = searchQuery.trim().toLowerCase();
     if (!query) return true;
-    // Notes list only (the Documents tree stays unfiltered); document-
-    // linked canvases also match on their documentPath so the list works
-    // as a recent-documents history.
+    // Within the active section: match title and documentPath (so the
+    // list doubles as a recent-documents history), plus tags when a
+    // canvas summary ever carries them. Summaries have no elements, so
+    // note bodies stay out of search by construction.
     return String(item.title || '').toLowerCase().includes(query)
-      || String(item.documentPath || '').toLowerCase().includes(query);
+      || String(item.documentPath || '').toLowerCase().includes(query)
+      || String(item.tags || '').toLowerCase().includes(query);
   });
 
   const saveLabel = saveState === 'saved'
@@ -758,6 +1081,14 @@ export default function NotesApp() {
     && pdfPageLoaderState.documentPath === currentCanvas.documentPath
     && typeof pdfPageLoaderState.loader === 'function'
   ) ? pdfPageLoaderState.loader : null;
+  const currentSection = canonicalSection(currentCanvas?.section);
+  // A canvas opened by deep link may not be in the canvases list yet:
+  // offer its own section as an extra option so the select never shows
+  // a value with no matching option.
+  const sectionOptions = currentCanvas && !sections.includes(currentSection)
+    ? [...sections, currentSection]
+    : sections;
+  const currentBackground = currentCanvas?.background || DEFAULT_BACKGROUND;
 
   return (
     <div className="notes-app">
@@ -786,9 +1117,39 @@ export default function NotesApp() {
           />
         </label>
 
-        <button type="button" className="notes-new-button" onClick={() => void handleCreate()}>
-          <FiPlus aria-hidden="true" /> Nouvelle note
-        </button>
+        <div className="notes-menu-wrap" ref={templateMenuRef}>
+          <button type="button" className="notes-new-button" onClick={() => void handleCreate()}>
+            <FiPlus aria-hidden="true" /> Nouvelle note
+          </button>
+          <button
+            type="button"
+            className="notes-new-button notes-new-chevron"
+            aria-label="Nouvelle note depuis un modèle"
+            aria-haspopup="menu"
+            aria-expanded={templateMenuOpen}
+            onClick={() => setTemplateMenuOpen((open) => !open)}
+          >
+            <FiChevronDown aria-hidden="true" />
+          </button>
+          {templateMenuOpen ? (
+            <div className="notes-template-menu" role="menu" aria-label="Modèles de note">
+              {TEMPLATE_CHOICES.map(([kind, label]) => (
+                <button
+                  key={kind}
+                  type="button"
+                  role="menuitem"
+                  className="notes-template-item"
+                  onClick={() => {
+                    setTemplateMenuOpen(false);
+                    void handleCreate(kind);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
 
         <ul className="notes-list">
           {visibleCanvases.map((item) => {
@@ -836,6 +1197,56 @@ export default function NotesApp() {
         {loadingList ? <p className="notes-list-status">Chargement…</p> : null}
       </aside>
 
+      <nav className="notes-sections" aria-label="Sections">
+        {sections.map((section) => {
+          const isActive = section === effectiveActiveSection;
+          return (
+            <button
+              key={section}
+              type="button"
+              className={`notes-section-tab${isActive ? ' is-active' : ''}`}
+              aria-current={isActive ? 'true' : undefined}
+              onClick={() => setActiveSection(section)}
+            >
+              {`${section} (${sectionCounts.get(section) || 0})`}
+            </button>
+          );
+        })}
+        {newSectionDraft !== null ? (
+          <input
+            className="notes-section-input"
+            type="text"
+            value={newSectionDraft}
+            placeholder="Nom de la section"
+            aria-label="Nom de la nouvelle section"
+            maxLength={60}
+            autoFocus
+            onChange={(event) => setNewSectionDraftValue(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                commitNewSection();
+              } else if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                setNewSectionDraftValue(null);
+              }
+            }}
+            onBlur={() => commitNewSection()}
+          />
+        ) : (
+          <button
+            type="button"
+            className="notes-section-new"
+            aria-label="Nouvelle section"
+            title="Nouvelle section"
+            onClick={() => setNewSectionDraftValue('')}
+          >
+            <FiPlus aria-hidden="true" />
+          </button>
+        )}
+      </nav>
+
       <main className="notes-main">
         {currentCanvas ? (
           <>
@@ -850,6 +1261,16 @@ export default function NotesApp() {
               {saveLabel ? (
                 <span className="notes-save-status" role="status">{saveLabel}</span>
               ) : null}
+              <select
+                className="notes-section-select"
+                aria-label="Section de la note"
+                value={currentSection}
+                onChange={(event) => void handleSectionChange(event.target.value)}
+              >
+                {sectionOptions.map((section) => (
+                  <option key={section} value={section}>{section}</option>
+                ))}
+              </select>
               <div className="notes-menu-wrap" ref={notesMenuRef}>
                 <button
                   type="button"
@@ -866,6 +1287,20 @@ export default function NotesApp() {
                 </button>
                 {notesMenuOpen ? (
                   <div className="notes-menu" aria-label="Menu de la note">
+                    <div>
+                      <span>Fond de page</span>
+                      {BACKGROUND_CHOICES.map(([value, label]) => (
+                        <button
+                          key={value}
+                          type="button"
+                          className="notes-bg-choice"
+                          aria-pressed={currentBackground === value}
+                          onClick={() => void handleBackgroundChange(value)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                     {currentCanvas.documentPath ? (
                       <a
                         className="notes-menu-canvas"
@@ -921,6 +1356,7 @@ export default function NotesApp() {
             ) : null}
             <CanvasWorkspace
               canvas={currentCanvas}
+              background={currentBackground}
               onChange={handleElementsChange}
               onNotice={showNotice}
               loadPdfPageImage={loadPdfPageImageForCurrent || undefined}
@@ -946,6 +1382,21 @@ export default function NotesApp() {
                 </button>
               </>
             )}
+            {!loadingCanvas && !loadingList && sectionCanvases.length === 0 ? (
+              <div className="notes-templates-row">
+                <span>Commencer avec un modèle :</span>
+                {EMPTY_STATE_TEMPLATE_CHOICES.map(([kind, label]) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    className="notes-template-item"
+                    onClick={() => void handleCreate(kind)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
             {notice ? <p className="notes-notice" role="status">{notice}</p> : null}
           </div>
         )}

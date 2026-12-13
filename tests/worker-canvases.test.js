@@ -90,34 +90,46 @@ class FakeD1Database {
     const normalized = sql.toUpperCase();
 
     if (normalized.startsWith('INSERT INTO CANVASES')) {
-      const [id, userId, title, documentPath, elementsJson] = params;
+      // Map params through the column list in the SQL so the fake
+      // tracks the real schema (incl. background/section) generically.
+      const columnsMatch = sql.match(/\(([^)]+)\)\s*VALUES/i);
+      const columns = columnsMatch
+        ? columnsMatch[1].split(',').map((column) => column.trim())
+        : [];
       const stamp = this.stamp();
-      this.canvases.push({
-        id,
-        user_id: userId,
-        title,
-        document_path: documentPath,
-        elements_json: elementsJson,
+      const row = {
+        background: 'dots',
+        section: 'Notes',
+        elements_json: '[]',
         created_at: stamp,
         updated_at: stamp,
+      };
+      columns.forEach((column, index) => {
+        row[column] = params[index];
       });
+      this.canvases.push(row);
       return { success: true, meta: { changes: 1 } };
     }
 
     if (normalized.startsWith('UPDATE CANVASES')) {
-      let title;
-      let elementsJson;
-      let id;
-      let userId;
-      if (normalized.includes('SET TITLE=?')) {
-        [title, elementsJson, id, userId] = params;
-      } else {
-        [elementsJson, id, userId] = params;
+      const setMatch = sql.match(/SET\s+(.+?)\s+WHERE\s+id=\?\s+AND\s+user_id=\?/is);
+      const assignments = setMatch
+        ? setMatch[1].split(',').map((part) => part.trim())
+        : [];
+      let paramIndex = 0;
+      const updates = {};
+      for (const assignment of assignments) {
+        const [column, value] = assignment.split('=').map((part) => part.trim());
+        if (value === '?') {
+          updates[column] = params[paramIndex];
+          paramIndex += 1;
+        }
+        // CURRENT_TIMESTAMP assignments are handled by the stamp below.
       }
+      const [id, userId] = params.slice(paramIndex);
       const row = this.canvases.find((entry) => entry.id === id && entry.user_id === userId);
       if (!row) return { success: true, meta: { changes: 0 } };
-      if (title !== undefined) row.title = title;
-      row.elements_json = elementsJson;
+      Object.assign(row, updates);
       row.updated_at = this.stamp();
       return { success: true, meta: { changes: 1 } };
     }
@@ -292,6 +304,8 @@ test('create/list/get/put/delete round-trip; list summaries carry no elements', 
   assert.equal(created.canvas.id, 'row-1');
   assert.equal(created.canvas.title, 'Plan de révision');
   assert.equal(created.canvas.documentPath, 'GM/cours.pdf');
+  assert.equal(created.canvas.background, 'dots', 'background defaults to dots');
+  assert.equal(created.canvas.section, 'Notes', 'section defaults to Notes');
   assert.deepEqual(created.canvas.elements, []);
   assert.ok(created.canvas.createdAt && created.canvas.updatedAt);
   assert.equal(harness.db.canvases[0].elements_json, '[]');
@@ -315,12 +329,16 @@ test('create/list/get/put/delete round-trip; list summaries carry no elements', 
   for (const canvas of payload.canvases) {
     assert.equal('elements' in canvas, false, 'list summaries must not carry elements');
     assert.deepEqual(Object.keys(canvas).sort(), [
+      'background',
       'createdAt',
       'documentPath',
       'id',
+      'section',
       'title',
       'updatedAt',
     ]);
+    assert.equal(canvas.background, 'dots');
+    assert.equal(canvas.section, 'Notes');
   }
 
   const elements = validElements();
@@ -691,4 +709,170 @@ test('index integration: flag on + d1_ served by Worker; flag off falls back to 
   );
   assert.equal(legacy.status, 404);
   assert.deepEqual(await legacy.json(), { error: 'Route API introuvable.' });
+});
+
+test('create accepts background/section, defaults and validates them', async () => {
+  const harness = await createHarness();
+
+  const custom = await createCanvas(harness, ALICE_TOKEN, {
+    title: 'Cours',
+    background: 'grid',
+    section: '  UE Maths  ',
+  });
+  assert.equal(custom.canvas.background, 'grid');
+  assert.equal(custom.canvas.section, 'UE Maths', 'section is trimmed');
+  assert.equal(harness.db.canvases[0].background, 'grid');
+  assert.equal(harness.db.canvases[0].section, 'UE Maths');
+
+  for (const background of ['blank', 'dots', 'grid', 'lines']) {
+    const created = await createCanvas(harness, ALICE_TOKEN, { background });
+    assert.equal(created.canvas.background, background);
+  }
+
+  const emptySection = await createCanvas(harness, ALICE_TOKEN, { section: '   ' });
+  assert.equal(emptySection.canvas.section, 'Notes', 'blank section falls back to Notes');
+
+  const longSection = await createCanvas(harness, ALICE_TOKEN, { section: 'é'.repeat(200) });
+  assert.equal([...longSection.canvas.section].length, 160, 'section clipped to 160 runes');
+
+  const invalidBackgrounds = ['paper', '', 42, null, ['dots']];
+  for (const background of invalidBackgrounds) {
+    const response = await call(harness, '/api/canvases', {
+      method: 'POST',
+      token: ALICE_TOKEN,
+      body: { title: 'x', background },
+    });
+    assert.equal(response.status, 400, JSON.stringify(background));
+    assert.deepEqual(await response.json(), { error: 'Fond de page invalide.' });
+  }
+
+  for (const section of [42, null, ['Notes'], { name: 'Notes' }]) {
+    const response = await call(harness, '/api/canvases', {
+      method: 'POST',
+      token: ALICE_TOKEN,
+      body: { title: 'x', section },
+    });
+    assert.equal(response.status, 400, JSON.stringify(section));
+    assert.deepEqual(await response.json(), { error: 'Section invalide.' });
+  }
+});
+
+test('list summaries and full documents include background and section', async () => {
+  const harness = await createHarness();
+  const created = await createCanvas(harness, ALICE_TOKEN, { background: 'lines', section: 'Physique' });
+  const list = await call(harness, '/api/canvases', { token: ALICE_TOKEN });
+  const [summary] = (await list.json()).canvases;
+  assert.equal(summary.background, 'lines');
+  assert.equal(summary.section, 'Physique');
+  assert.equal('elements' in summary, false);
+
+  const fetched = await call(harness, `/api/canvases/${created.canvas.id}`, { token: ALICE_TOKEN });
+  const payload = await fetched.json();
+  assert.equal(payload.canvas.background, 'lines');
+  assert.equal(payload.canvas.section, 'Physique');
+});
+
+test('PUT updates provided background/section only, elements stay required', async () => {
+  const harness = await createHarness();
+  const created = await createCanvas(harness, ALICE_TOKEN, { background: 'dots', section: 'Notes' });
+  const path = `/api/canvases/${created.canvas.id}`;
+
+  const put = await call(harness, path, {
+    method: 'PUT',
+    token: ALICE_TOKEN,
+    body: { elements: validElements(), background: 'blank', section: '  Révisions ' },
+  });
+  assert.equal(put.status, 200, await put.clone().text());
+  let payload = await put.json();
+  assert.equal(payload.canvas.background, 'blank');
+  assert.equal(payload.canvas.section, 'Révisions');
+  assert.equal(payload.canvas.title, 'Plan de révision', 'title preserved when omitted');
+
+  // Omitting both fields preserves them while elements are replaced.
+  const putAgain = await call(harness, path, {
+    method: 'PUT',
+    token: ALICE_TOKEN,
+    body: { elements: [] },
+  });
+  payload = await putAgain.json();
+  assert.equal(payload.canvas.background, 'blank');
+  assert.equal(payload.canvas.section, 'Révisions');
+
+  // Empty section normalizes to Notes, like on create.
+  const putEmpty = await call(harness, path, {
+    method: 'PUT',
+    token: ALICE_TOKEN,
+    body: { elements: [], section: '  ' },
+  });
+  assert.equal((await putEmpty.json()).canvas.section, 'Notes');
+
+  const before = { ...harness.db.canvases[0] };
+  const invalidPuts = [
+    [{ elements: [], background: 'paper' }, 'Fond de page invalide.'],
+    [{ elements: [], background: 42 }, 'Fond de page invalide.'],
+    [{ elements: [], background: null }, 'Fond de page invalide.'],
+    [{ elements: [], section: 42 }, 'Section invalide.'],
+    [{ elements: [], section: null }, 'Section invalide.'],
+    // Elements remain required even with otherwise valid fields.
+    [{ background: 'grid' }, 'Canvas invalide.'],
+    [{ section: 'Maths' }, 'Canvas invalide.'],
+    [{}, 'Canvas invalide.'],
+  ];
+  for (const [body, message] of invalidPuts) {
+    const response = await call(harness, path, { method: 'PUT', token: ALICE_TOKEN, body });
+    assert.equal(response.status, 400, JSON.stringify(body));
+    assert.deepEqual(await response.json(), { error: message });
+  }
+  assert.deepEqual(harness.db.canvases[0], before, 'rejected PUTs write nothing');
+});
+
+test('PUT validates table/link elements, inkStyle and tags', async () => {
+  const harness = await createHarness();
+  const created = await createCanvas(harness, ALICE_TOKEN);
+  const path = `/api/canvases/${created.canvas.id}`;
+  const base = { x: 0, y: 0, w: 200, h: 80 };
+
+  const valid = [
+    { id: 't1', type: 'table', ...base, rows: [['a', 'b'], ['c', 'd']] },
+    { id: 'l1', type: 'link', ...base, url: 'https://example.test', title: 'Docs' },
+    { id: 'l2', type: 'link', ...base },
+    { id: 'i1', type: 'ink', ...base, points: [{ x: 0, y: 0 }, { x: 1, y: 1 }], inkStyle: 'highlighter' },
+    { id: 's1', type: 'text', ...base, text: 'hi', tags: ['maths', 'physique'] },
+  ];
+  const ok = await call(harness, path, {
+    method: 'PUT',
+    token: ALICE_TOKEN,
+    body: { elements: valid },
+  });
+  assert.equal(ok.status, 200, await ok.clone().text());
+  assert.deepEqual((await ok.json()).canvas.elements, valid);
+
+  const invalidElements = [
+    { id: 't', type: 'table', ...base },
+    { id: 't', type: 'table', ...base, rows: [] },
+    { id: 't', type: 'table', ...base, rows: Array.from({ length: 21 }, () => ['a']) },
+    { id: 't', type: 'table', ...base, rows: [[]] },
+    { id: 't', type: 'table', ...base, rows: [Array.from({ length: 11 }, () => 'a')] },
+    { id: 't', type: 'table', ...base, rows: [[42]] },
+    { id: 't', type: 'table', ...base, rows: [['x'.repeat(501)]] },
+    { id: 'l', type: 'link', ...base, url: 42 },
+    { id: 'l', type: 'link', ...base, url: `https://${'x'.repeat(2000)}` },
+    { id: 'l', type: 'link', ...base, title: 'x'.repeat(201) },
+    { id: 'l', type: 'link', ...base, title: 42 },
+    { id: 'i', type: 'ink', ...base, points: [{ x: 0, y: 0 }, { x: 1, y: 1 }], inkStyle: 'spray' },
+    { id: 's', type: 'text', ...base, text: 'hi', tags: 'maths' },
+    { id: 's', type: 'text', ...base, text: 'hi', tags: Array.from({ length: 11 }, (_, i) => `t${i}`) },
+    { id: 's', type: 'text', ...base, text: 'hi', tags: [42] },
+    { id: 's', type: 'text', ...base, text: 'hi', tags: ['x'.repeat(33)] },
+  ];
+  for (const element of invalidElements) {
+    const response = await call(harness, path, {
+      method: 'PUT',
+      token: ALICE_TOKEN,
+      body: { elements: [element] },
+    });
+    assert.equal(response.status, 400, JSON.stringify(element).slice(0, 120));
+    assert.deepEqual(await response.json(), { error: 'Canvas invalide.' });
+  }
+  assert.deepEqual(JSON.parse(harness.db.canvases[0].elements_json), valid, 'rejected PUTs write nothing');
 });

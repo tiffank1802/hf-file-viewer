@@ -73,23 +73,27 @@ export async function getCanvas(id) {
     : canvas;
 }
 
-export async function createCanvas({ title, documentPath } = {}) {
+export async function createCanvas({ title, documentPath, background, section } = {}) {
   const payload = await request('/api/canvases', {
     method: 'POST',
     body: {
       ...(title != null ? { title } : {}),
       ...(documentPath != null ? { documentPath } : {}),
+      ...(background != null ? { background } : {}),
+      ...(section != null ? { section } : {}),
     },
   });
   return payload.canvas;
 }
 
-export async function saveCanvas(id, { title, elements } = {}) {
+export async function saveCanvas(id, { title, elements, background, section } = {}) {
   const payload = await request(`/api/canvases/${encodeURIComponent(id)}`, {
     method: 'PUT',
     body: {
       ...(title != null ? { title } : {}),
       elements: Array.isArray(elements) ? elements : [],
+      ...(background != null ? { background } : {}),
+      ...(section != null ? { section } : {}),
     },
   });
   return payload.canvas;
@@ -290,11 +294,15 @@ async function syncCanvasToServer(canvas) {
       serverCanvas = await createCanvas({
         title: snapshot.title ?? '',
         documentPath: snapshot.documentPath ?? undefined,
+        background: snapshot.background ?? undefined,
+        section: snapshot.section ?? undefined,
       });
     }
     const saved = await saveCanvas(serverCanvas.id, {
       title: snapshot.title ?? '',
       elements: Array.isArray(snapshot.elements) ? snapshot.elements : [],
+      background: snapshot.background ?? undefined,
+      section: snapshot.section ?? undefined,
     });
     const merged = saved && typeof saved === 'object' ? saved : { ...serverCanvas, ...snapshot, id: serverCanvas.id };
     return remapLocalCanvas(snapshot.id, merged) ?? merged;
@@ -302,6 +310,8 @@ async function syncCanvasToServer(canvas) {
   const saved = await saveCanvas(snapshot.id, {
     title: snapshot.title ?? '',
     elements: Array.isArray(snapshot.elements) ? snapshot.elements : [],
+    background: snapshot.background ?? undefined,
+    section: snapshot.section ?? undefined,
   });
   const merged = saved && typeof saved === 'object'
     ? saved
