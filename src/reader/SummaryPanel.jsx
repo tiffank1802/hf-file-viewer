@@ -19,7 +19,7 @@ export default function SummaryPanel({
   const sections = Array.isArray(outline) ? outline : [];
   const verified = Boolean(readerMetadata && structuredReady);
   const coverage = verified
-    ? 'Structure Docling vérifiée — le plan et les sections ci-dessous proviennent de l’artefact de cette révision.'
+    ? 'Structure vérifiée — le plan et les sections ci-dessous proviennent de cette révision du document.'
     : sections.length > 0
       ? 'Plan local (PDF) — métadonnées non vérifiées ou indisponibles.'
       : 'Aucun plan vérifié disponible pour ce document.';

@@ -52,7 +52,7 @@ export default function SolidworksStepViewer({ file }) {
         <h3>Exporter en STEP</h3>
         <p>
           Le fichier SolidWorks sera converti par HOOPS Converter puis enregistré
-          dans le bucket Hugging Face, sans supprimer le fichier original.
+          dans la bibliothèque, sans supprimer le fichier original.
         </p>
 
         {state.status === 'error' && (
@@ -66,7 +66,7 @@ export default function SolidworksStepViewer({ file }) {
           <div className="solidworks-step-success" role="status">
             <div className="solidworks-step-success-title">
               <FiCheck aria-hidden="true" />
-              <strong>{result.cached ? 'STEP déjà disponible' : 'STEP enregistré dans le bucket'}</strong>
+              <strong>{result.cached ? 'STEP déjà disponible' : 'STEP enregistré dans la bibliothèque'}</strong>
             </div>
             <code>{outputPath}</code>
             {Number.isFinite(Number(result.size)) && <small>{formatBytes(result.size)}</small>}

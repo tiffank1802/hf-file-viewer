@@ -374,7 +374,7 @@ test('Go + PDF.js : les métadonnées vérifiées naviguent dans le PDF sans vue
   await expect(page.getByRole('group', { name: 'Mode de lecture' })).toHaveCount(0);
   await page.getByLabel('Question à l’assistant du document').fill('Que dit le cours sur la vitesse ?');
   await page.getByRole('button', { name: 'Envoyer la question' }).click();
-  await page.locator('.reader-answer-citations').getByRole('button', { name: /Docling vérifié/ }).click();
+  await page.locator('.reader-answer-citations').getByRole('button', { name: /Structure vérifiée/ }).click();
   await expect(page.locator('.reader-highlight.citation')).toBeVisible();
   await expect.poll(() => page.locator('.reader-highlight.citation').evaluate((node) => node.style.top)).not.toBe(firstPosition);
   await expect(page.locator('.structured-reader')).toHaveCount(0);

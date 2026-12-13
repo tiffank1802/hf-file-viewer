@@ -538,7 +538,7 @@ export default function LibraryChat({
             {messages.length === 0 && (
               <article className="library-chat-bubble assistant">
                 <AnswerText text={activeDocument
-                  ? `Je vais étudier **${activeDocument.name}**. Si sa conversion Docling est prête, mes réponses utiliseront ses sections, pages, tableaux et citations ; sinon je signalerai une lecture partielle.`
+                  ? `Je vais étudier **${activeDocument.name}**. Si sa structure est prête, mes réponses utiliseront ses sections, pages, tableaux et citations ; sinon je signalerai une lecture partielle.`
                   : 'Je parcours la bibliothèque pour te proposer un document, le résumer et t’y emmener. Pose une question sur un cours, une année ou TOEIC.'} />
               </article>
             )}
@@ -598,7 +598,7 @@ export default function LibraryChat({
                       ? (message.degraded && message.attempted
                         ? `Rédaction automatique indisponible avec ${engineName(message.attempted)} · ${modelName(message.model)}.`
                         : 'Recherche dans la bibliothèque.')
-                      : `Rédigé avec ${engineName(message.engine)}, à partir ${message.knowledgeSource === 'docling' ? 'de la structure Docling et des citations du document' : 'des documents de la bibliothèque'}.`}
+                      : `Rédigé avec ${engineName(message.engine)}, à partir ${message.knowledgeSource === 'docling' ? 'de la structure du document et des citations' : 'des documents de la bibliothèque'}.`}
                     {!message.degraded && message.model ? ` Modèle : ${modelName(message.model)}.` : ''}
                   </p>
                 )}
@@ -668,7 +668,7 @@ export default function LibraryChat({
 function scopeStatusLabel(scope) {
   switch (scope?.status) {
     case 'structured-ready':
-      return 'Analyse structurée Docling';
+      return 'Analyse structurée';
     case 'artifact-failed':
       return 'Conversion structurée en échec · lecture partielle';
     case 'artifact-oversized':

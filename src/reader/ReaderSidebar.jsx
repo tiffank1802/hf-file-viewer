@@ -81,7 +81,7 @@ export default function ReaderSidebar({
       <div className={`reader-docling-state ${ready ? 'ready' : 'fallback'}`}>
         <i />
         <span>
-          <strong>{pdfMode ? 'PDF original' : (structuredReady ? 'Structure Docling prête' : 'Lecture originale')}</strong>
+          <strong>{pdfMode ? 'PDF original' : (structuredReady ? 'Structure prête' : 'Lecture originale')}</strong>
           <small>{pdfMode ? (ready ? 'Sélection, notes et IA sur le PDF' : 'Vérification de la version du PDF…') : statusLabel}</small>
         </span>
         {metadataError && !pdfMode && (

@@ -25,7 +25,7 @@ export default function Footer({ onOpenDownload }) {
               Application Win · Mac · Mobile <FiDownload aria-hidden="true" />
             </button>
           )}
-          <a href={BUCKET_URL} target="_blank" rel="noreferrer">Dépôt Hugging Face <FiExternalLink aria-hidden="true" /></a>
+          <a href={BUCKET_URL} target="_blank" rel="noreferrer">Source des documents <FiExternalLink aria-hidden="true" /></a>
           <a href="https://www.ec-lyon.fr/" target="_blank" rel="noreferrer">Centrale Lyon <FiExternalLink aria-hidden="true" /></a>
           <a href="https://polytechnique.cm/" target="_blank" rel="noreferrer">ENSPY <FiExternalLink aria-hidden="true" /></a>
         </div>

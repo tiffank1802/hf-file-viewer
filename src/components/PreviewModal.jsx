@@ -169,7 +169,7 @@ export default function PreviewModal({ file, onClose, favorite, onToggleFavorite
             <span className={`preview-file-icon kind-${file.kind}`}><FileTypeIcon kind={file.kind} size={22} /></span>
             <div>
               <h2 id="preview-title">{file.name}</h2>
-              <p>{extension} · {formatBytes(file.size)} · <span>Hugging Face</span></p>
+              <p>{extension} · {formatBytes(file.size)} · <span>Bibliothèque ENISE</span></p>
             </div>
           </div>
           <div className="preview-actions">

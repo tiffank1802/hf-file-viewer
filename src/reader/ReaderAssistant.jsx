@@ -10,6 +10,7 @@ import {
 import { FiArrowUp, FiLoader, FiMessageCircle, FiRefreshCw, FiX } from 'react-icons/fi';
 import CitationLink from '../components/CitationLink';
 import { CHAT_SURFACE, streamStudyChat } from '../services/studyStream';
+import { AssistantMessageBody } from './markdownText';
 import { emitReaderMetric } from './readerMetrics';
 import { newlyStreamedCitations } from './streamCitations';
 
@@ -284,7 +285,7 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
         {pdfMode && (
           <p className="reader-assistant-disclosure">
             {pdfIndex?.totalPages > 0 ? `Index local : ${pdfIndex.indexedPages}/${pdfIndex.totalPages} pages${pdfIndex.complete ? '' : ' (incomplet)'}. ` : ''}
-            La question et les extraits retenus sont transmis au service IA lors de l’envoi. Les extraits issus de PDF.js ne sont pas vérifiés par le serveur.
+            La question et les extraits retenus sont transmis au service IA lors de l’envoi. Les extraits non structurés ne sont pas vérifiés par le serveur.
             {coverage && coverage.kind !== 'whole-document' && ' Les passages fournis ne constituent pas une lecture exhaustive.'}
             {pdfIndex?.error && ` ${pdfIndex.error}`}
           </p>
@@ -301,8 +302,8 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
           <article key={message.id} className={`reader-message ${message.role}${message.error ? ' error' : ''}`}>
             {message.sentScope && <small>{message.sentScope}{message.selection && ` · « ${clip(message.selection, 100)} »`}</small>}
             {message.text ? (
-              <ReaderAnswer
-                text={message.text}
+              <AssistantMessageBody
+                message={message}
                 citations={message.citations}
                 onCitation={onCitation}
               />
@@ -369,25 +370,6 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
   );
 });
 
-function ReaderAnswer({ text, citations = [], onCitation }) {
-  return String(text || '').split(/\n{2,}/).map((paragraph, index) => {
-    const value = paragraph.replace(/^#{1,3}\s+/, '').trim();
-    if (!value) return null;
-    return <p key={index}>{renderInline(value, citations, onCitation)}</p>;
-  });
-}
-
-function renderInline(text, citations, onCitation) {
-  return text.split(/(\[S\d+\])/g).map((part, index) => {
-    if (/^\[S\d+\]$/.test(part)) {
-      const citation = citations.find((item) => `[${item.citationId}]` === part);
-      if (citation) return <CitationLink key={index} citation={citation} onOpen={onCitation} compact />;
-      return <span key={index} className="reader-unverified-citation">[citation non vérifiée]</span>;
-    }
-    return part;
-  });
-}
-
 function selectionLabel(anchor) {
   const end = anchor.segments?.at(-1)?.page;
   if (end > anchor.page) return `Sélection · pages ${anchor.page}–${end}`;
@@ -397,12 +379,12 @@ function selectionLabel(anchor) {
 function scopeLabel(scope, ready, pdfMode) {
   if (pdfMode) {
     if (!ready) return 'Vérification du PDF';
-    if (scope?.knowledgeSource === 'docling') return 'Docling · révision du PDF vérifiée';
-    if (scope?.knowledgeSource === 'pdf-reader') return 'PDF.js · extraits non vérifiés';
+    if (scope?.knowledgeSource === 'docling') return 'Structure · révision du PDF vérifiée';
+    if (scope?.knowledgeSource === 'pdf-reader') return 'Extraits non vérifiés';
     return 'PDF original · sélection, page ou document';
   }
-  if (scope?.anchor?.verified) return 'Sélection vérifiée par Docling';
-  if (scope?.status === 'structured-ready' || ready) return 'Structure Docling prête';
+  if (scope?.anchor?.verified) return 'Sélection vérifiée';
+  if (scope?.status === 'structured-ready' || ready) return 'Structure prête';
   if (scope?.knowledgeSource === 'source-fallback') return 'Lecture source partielle';
   return 'Sélection et citations vérifiables';
 }

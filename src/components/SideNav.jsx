@@ -118,8 +118,6 @@ export default function SideNav({
       <div className="partner-card">
         <div className="partner-logos">
           <img className="partner-enspy" src="/assets/enspy.png" alt="Logo ENSPY" />
-          <span aria-hidden="true">×</span>
-          <img className="partner-flag" src="/assets/cameroon-flag.svg" alt="Drapeau du Cameroun" />
         </div>
         <strong>Ponts entre campus</strong>
         <p>Un projet étudiant pour faciliter le partage et la réussite.</p>

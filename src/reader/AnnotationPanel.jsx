@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { MarkdownText } from './markdownText';
 import { geometryLabel } from './pdfGeometry';
 import { FiEdit3, FiLogIn, FiMapPin, FiRefreshCw, FiTrash2 } from 'react-icons/fi';
 
@@ -106,7 +107,9 @@ function AnnotationItem({ item, saving, onOpen, onUpdate, onDelete }) {
           }}>Annuler</button><button type="submit" disabled={saving}>Enregistrer</button></div>
         </form>
       ) : item.body ? (
-        <p className="reader-annotation-body">{item.body}</p>
+        <div className="reader-annotation-body">
+          <MarkdownText text={item.body} />
+        </div>
       ) : null}
       <footer>
         <button type="button" disabled={saving} onClick={() => {

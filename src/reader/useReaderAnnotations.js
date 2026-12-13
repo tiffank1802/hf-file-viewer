@@ -111,6 +111,9 @@ export function useReaderAnnotations({ sourcePath, artifactId, sourceRevision = 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  // Timestamp (ms) of the last successful save for this context: a direct
+  // API write, a guest enqueue, or a queue flush that reached the server.
+  const [lastSavedAt, setLastSavedAt] = useState(null);
   const contextGeneration = useRef(0);
   const loadSequence = useRef(0);
   const mutationVersion = useRef(0);
@@ -141,6 +144,8 @@ export function useReaderAnnotations({ sourcePath, artifactId, sourceRevision = 
     contextGeneration.current += 1;
     activeWrite.current = null;
     setSaving(false);
+    // A new document/revision starts with no save to report.
+    setLastSavedAt(null);
     return () => {
       contextGeneration.current += 1;
       activeWrite.current = null;
@@ -165,6 +170,26 @@ export function useReaderAnnotations({ sourcePath, artifactId, sourceRevision = 
     }
     return merged;
   }, [pendingItems, serverItems]);
+
+  // Queued annotation ops for THIS context, for the header save status.
+  // Creates are counted via pendingItems (already filtered by sourcePath +
+  // identity). Update/delete payloads carry no sourcePath, so they only
+  // count when their target belongs to this context: a pending local create
+  // or a loaded server item. (The queue normally coalesces updates into
+  // the pending create and cancels creates on delete, so the net count
+  // stays truthful without cross-document leakage.)
+  const pendingCount = useMemo(() => {
+    const pendingIds = new Set(pendingItems.map((item) => item.id).filter(Boolean));
+    const serverIds = new Set(serverItems.map((item) => item.id).filter(Boolean));
+    let count = pendingItems.length;
+    for (const op of pendingOps) {
+      const type = opType(op);
+      if (type !== 'annotation.update' && type !== 'annotation.delete') continue;
+      const targetId = opPayload(op).id;
+      if (targetId && (pendingIds.has(targetId) || serverIds.has(targetId))) count += 1;
+    }
+    return count;
+  }, [pendingItems, pendingOps, serverItems]);
 
   const beginWrite = useCallback(() => {
     // React may not have committed the disabled state before a second click.
@@ -251,6 +276,9 @@ export function useReaderAnnotations({ sourcePath, artifactId, sourceRevision = 
     }
     if (reloadAfterFlush) await load(undefined, true);
     const remaining = safeReadPendingMutations().filter(isAnnotationOp);
+    if (generation === contextGeneration.current && flushOutcome?.flushed > 0) {
+      setLastSavedAt(Date.now());
+    }
     if (generation === contextGeneration.current && flushOutcome?.dropped > 0) {
       setError(`${flushOutcome.dropped} modification(s) en attente n’ont pas pu être synchronisées et ont été abandonnées.`);
     } else if (remaining.length > 0 && generation === contextGeneration.current) {
@@ -291,6 +319,8 @@ export function useReaderAnnotations({ sourcePath, artifactId, sourceRevision = 
         setError(reason.message || 'Annotation non enregistrée.');
         return null;
       }
+      // Saved on this device; the pending count still wins in the header.
+      setLastSavedAt(Date.now());
       const [pendingItem] = pendingAnnotationItems(
         [{ type: 'annotation.create', payload }],
         { sourcePath, annotationIdentity, pdfMode },
@@ -329,6 +359,7 @@ export function useReaderAnnotations({ sourcePath, artifactId, sourceRevision = 
         body,
       });
       if (generation !== contextGeneration.current) return null;
+      setLastSavedAt(Date.now());
       const item = payload.item;
       if (item?.id) {
         mutationVersion.current += 1;
@@ -370,6 +401,7 @@ export function useReaderAnnotations({ sourcePath, artifactId, sourceRevision = 
         setError(reason.message || 'Annotation non modifiée.');
         return null;
       }
+      setLastSavedAt(Date.now());
       if (mergedItem) return mergedItem;
       const existing = items.find((entry) => entry.id === id);
       return existing ? { ...existing, ...safePatch } : { id, ...safePatch, pending: true, status: 'active' };
@@ -384,6 +416,7 @@ export function useReaderAnnotations({ sourcePath, artifactId, sourceRevision = 
         setError(reason.message || 'Annotation non modifiée.');
         return null;
       }
+      setLastSavedAt(Date.now());
       if (existing) {
         setServerItems((current) => current.map((entry) => (entry.id === id ? { ...entry, ...safePatch } : entry)));
         return { ...existing, ...safePatch };
@@ -396,6 +429,7 @@ export function useReaderAnnotations({ sourcePath, artifactId, sourceRevision = 
     try {
       const payload = await updateAnnotation(id, patch);
       if (generation !== contextGeneration.current) return null;
+      setLastSavedAt(Date.now());
       const item = payload.item;
       if (item?.id) {
         mutationVersion.current += 1;
@@ -429,6 +463,7 @@ export function useReaderAnnotations({ sourcePath, artifactId, sourceRevision = 
         setError(reason.message || 'Annotation non supprimée.');
         return false;
       }
+      setLastSavedAt(Date.now());
       return true;
     }
     if (!authenticated) {
@@ -438,6 +473,7 @@ export function useReaderAnnotations({ sourcePath, artifactId, sourceRevision = 
         setError(reason.message || 'Annotation non supprimée.');
         return false;
       }
+      setLastSavedAt(Date.now());
       setServerItems((current) => current.filter((entry) => entry.id !== id));
       return true;
     }
@@ -447,6 +483,7 @@ export function useReaderAnnotations({ sourcePath, artifactId, sourceRevision = 
     try {
       await deleteAnnotation(id);
       if (generation !== contextGeneration.current) return false;
+      setLastSavedAt(Date.now());
       mutationVersion.current += 1;
       setServerItems((current) => current.filter((entry) => entry.id !== id));
       return true;
@@ -462,5 +499,5 @@ export function useReaderAnnotations({ sourcePath, artifactId, sourceRevision = 
 
   const reload = useCallback(() => load(undefined, true), [load]);
 
-  return { items, loading, saving, error, create, update, remove, reload };
+  return { items, loading, saving, error, create, update, remove, reload, lastSavedAt, pendingCount };
 }

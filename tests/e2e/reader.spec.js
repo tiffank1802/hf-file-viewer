@@ -362,7 +362,7 @@ test('PDF unifié : note privée, réouverture, zoom, ancienne version et questi
   expect(state.chats.at(-1).scope.sourceRevision).toBe(state.revision);
   expect(state.chats.at(-1).scope.pdfContext.passages[0].text).toContain('vitesse');
   expect(state.chats.at(-1).scope.artifactId).toBeUndefined();
-  await expect(page.getByText(/extraits issus de PDF.js ne sont pas vérifiés par le serveur/i)).toBeVisible();
+  await expect(page.getByText(/extraits non structurés ne sont pas vérifiés par le serveur/i)).toBeVisible();
 
   state.revision = `etag-sha256:${'b'.repeat(64)}`;
   await page.reload();

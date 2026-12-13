@@ -53,7 +53,7 @@ export default function Hero({ onOpenSearch, onOpenDownload, navigate, catalog, 
         </button>
 
         <div className="hero-trust" aria-label="Infrastructure technique">
-          <span><FiCloud aria-hidden="true" /> Stockage Hugging Face</span>
+          <span><FiCloud aria-hidden="true" /> Bibliothèque ENISE</span>
           <span><FiShield aria-hidden="true" /> Cache Cloudflare</span>
           {!inTauri && onOpenDownload && (
             <button type="button" className="hero-app-pill" onClick={onOpenDownload}>
@@ -73,7 +73,7 @@ export default function Hero({ onOpenSearch, onOpenDownload, navigate, catalog, 
             <dd>{totalStat.label}</dd>
           </div>
           <div>
-            <dt>HF</dt>
+            <dt>ENISE</dt>
             <dd>source des documents</dd>
           </div>
           <div>
@@ -131,7 +131,6 @@ export default function Hero({ onOpenSearch, onOpenDownload, navigate, catalog, 
           <FiCloud aria-hidden="true" /> <span><strong>Edge cache</strong><small>moins d’appels API</small></span>
         </div>
         <div className="floating-tag floating-tag-bottom">
-          <img src="/assets/cameroon-flag.svg" alt="" />
           <span><strong>De Yaoundé à Lyon</strong><small>le savoir circule</small></span>
         </div>
       </div>

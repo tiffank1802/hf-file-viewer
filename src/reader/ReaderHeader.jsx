@@ -1,8 +1,12 @@
 import {
+  FiAlertCircle,
   FiBookOpen,
+  FiCheckCircle,
   FiChevronLeft,
+  FiClock,
   FiColumns,
   FiFileText,
+  FiLoader,
   FiMinus,
   FiPlus,
   FiSidebar,
@@ -27,7 +31,19 @@ export default function ReaderHeader({
   onSelectViewMode,
   onToggleSidebar,
   onToggleAssistant,
+  saveStatus = null,
 }) {
+  // Idle (or absent) renders nothing: the pill only appears once the user
+  // has modified something, so saving stays visible without permanent noise.
+  const showSaveStatus = Boolean(saveStatus?.label && saveStatus.kind && saveStatus.kind !== 'idle');
+  let saveStatusIcon = <FiClock aria-hidden="true" />;
+  if (saveStatus?.kind === 'saved') {
+    saveStatusIcon = <FiCheckCircle aria-hidden="true" />;
+  } else if (saveStatus?.kind === 'saving') {
+    saveStatusIcon = <FiLoader aria-hidden="true" className="reader-save-spin" />;
+  } else if (saveStatus?.kind === 'error') {
+    saveStatusIcon = <FiAlertCircle aria-hidden="true" />;
+  }
   return (
     <header className="reader-header">
       <button type="button" onClick={onClose} aria-label="Revenir à la bibliothèque"><FiChevronLeft aria-hidden="true" /></button>
@@ -57,6 +73,17 @@ export default function ReaderHeader({
           <span className="reader-structured-label"><FiFileText aria-hidden="true" /> Lecture accessible</span>
         )}
       </div>
+      {showSaveStatus && (
+        <span
+          className={`reader-save-status is-${saveStatus.kind}`}
+          role="status"
+          aria-live="polite"
+          title={saveStatus.title || undefined}
+        >
+          {saveStatusIcon}
+          {saveStatus.label}
+        </span>
+      )}
       <div className="reader-header-actions">
         <button
           type="button"

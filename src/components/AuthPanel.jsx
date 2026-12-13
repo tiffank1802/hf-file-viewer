@@ -224,7 +224,7 @@ export default function AuthPanel({ open, mode = 'signin', onModeChange, onClose
             <Field label="Email" htmlFor="auth-signup-email">
               <input id="auth-signup-email" type="email" autoComplete="email" value={form.email} onChange={update('email')} required />
             </Field>
-            <Field label="Mot de passe" hint={`${MIN_PASSWORD_LENGTH} caractères minimum. Il reste dans Appwrite Auth, jamais dans une table.`} htmlFor="auth-signup-password">
+            <Field label="Mot de passe" hint={`${MIN_PASSWORD_LENGTH} caractères minimum. Il ne quitte jamais le serveur sécurisé.`} htmlFor="auth-signup-password">
               <PasswordField
                 id="auth-signup-password"
                 value={form.password}

@@ -157,7 +157,7 @@ function ExplorerContent({ library, catalog, settings, onOpenFile, onReadFile, o
     <>
       <div className="finder-title-line">
         <div><span className="finder-eyebrow"><FiFolder aria-hidden="true" /> Bibliothèque ENISE</span><h2 id="explorer-title" ref={heading} tabIndex={-1}>{name}</h2></div>
-        {library.error ? <span className="finder-source is-offline">Aperçu local</span> : !library.loading && <span className="finder-source">Hugging Face</span>}
+        {library.error ? <span className="finder-source is-offline">Aperçu local</span> : !library.loading && <span className="finder-source">Bibliothèque</span>}
       </div>
       <div className="finder-navigation" aria-label="Navigation des dossiers">
         <div className="finder-button-group">
@@ -216,7 +216,7 @@ function ExplorerContent({ library, catalog, settings, onOpenFile, onReadFile, o
             <button type="button" aria-label="Actions de la sélection" aria-haspopup="dialog" title="Actions"
               onClick={(event) => showActions(selectedItem, items, event.currentTarget)}><FiMoreHorizontal aria-hidden="true" /></button>
           </>}
-          <a href={huggingFaceFolderUrl(path)} target="_blank" rel="noreferrer" title="Voir la source sur Hugging Face"><FiExternalLink aria-hidden="true" /> Source</a>
+          <a href={huggingFaceFolderUrl(path)} target="_blank" rel="noreferrer" title="Voir la source"><FiExternalLink aria-hidden="true" /> Source</a>
         </div>
       </footer>}
       {menu?.path === path && menu.activeId === activeId && <EntryActions menu={menu} favorite={favorites.includes(menu.item.path)} onToggleFavorite={onToggleFavorite}

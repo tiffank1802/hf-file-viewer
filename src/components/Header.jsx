@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   FiDownload,
   FiExternalLink,
   FiMenu,
+  FiMoreHorizontal,
   FiRefreshCw,
   FiSearch,
   FiUploadCloud,
@@ -22,7 +23,9 @@ export default function Header({
   favoriteCount = 0,
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+  const moreRef = useRef(null);
   const inTauri = isTauriRuntime();
 
   useEffect(() => {
@@ -32,15 +35,33 @@ export default function Header({
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
+  useEffect(() => {
+    if (!moreOpen) return undefined;
+    const onPointerDown = (event) => {
+      if (!moreRef.current?.contains(event.target)) setMoreOpen(false);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') setMoreOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [moreOpen]);
+
   const goTo = (path) => {
     navigate(path, { scroll: path !== '' });
     if (!path) window.scrollTo({ top: 0, behavior: 'smooth' });
     setMenuOpen(false);
+    setMoreOpen(false);
   };
 
   const scrollToAbout = () => {
     document.getElementById('about')?.scrollIntoView({ behavior: 'smooth' });
     setMenuOpen(false);
+    setMoreOpen(false);
   };
 
   return (
@@ -87,31 +108,65 @@ export default function Header({
             <span>Rechercher</span>
             <kbd>⌘ K</kbd>
           </button>
-          {!inTauri && onOpenDownload && (
-            <button
-              className="app-download-header-btn"
-              type="button"
-              onClick={onOpenDownload}
-              aria-label="Télécharger ENISE Docs pour ordinateur ou mobile"
-              title="Télécharger ENISE Docs pour Windows, macOS, Android ou iOS"
-            >
-              <FiDownload aria-hidden="true" />
-              <span>Application</span>
-            </button>
-          )}
-          {inTauri && <button className="app-download-header-btn update-check-button" type="button" onClick={onCheckUpdates} aria-label="Rechercher les mises à jour" title="Rechercher les mises à jour">
-            <FiRefreshCw aria-hidden="true" /><span>Mises à jour</span>
-          </button>}
           <UserChip
             favoriteCount={favoriteCount}
             onOpenAuth={onOpenAuth}
             onOpenFavorites={onOpenFavorites}
           />
-          <a className="contribute-button" href={BUCKET_URL} target="_blank" rel="noreferrer">
-            <FiUploadCloud aria-hidden="true" />
-            <span>Contribuer</span>
-          </a>
-          <img className="header-flag" src="/assets/cameroon-flag.svg" alt="Cameroun" title="Cameroun" />
+          <div className="header-more-wrap" ref={moreRef}>
+            <button
+              type="button"
+              className="header-more-button"
+              aria-expanded={moreOpen}
+              aria-haspopup="menu"
+              aria-label="Plus d’actions"
+              onClick={() => setMoreOpen((open) => !open)}
+            >
+              <FiMoreHorizontal aria-hidden="true" />
+              <span>Plus</span>
+            </button>
+            {moreOpen && (
+              <div className="header-more-menu" role="menu">
+                {!inTauri && onOpenDownload && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="header-more-item"
+                    onClick={() => { setMoreOpen(false); onOpenDownload(); }}
+                    aria-label="Télécharger ENISE Docs pour ordinateur ou mobile"
+                    title="Télécharger ENISE Docs pour Windows, macOS, Android ou iOS"
+                  >
+                    <FiDownload aria-hidden="true" />
+                    <span>Application</span>
+                  </button>
+                )}
+                {inTauri && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="header-more-item update-check-button"
+                    onClick={() => { setMoreOpen(false); onCheckUpdates?.(); }}
+                    aria-label="Rechercher les mises à jour"
+                    title="Rechercher les mises à jour"
+                  >
+                    <FiRefreshCw aria-hidden="true" />
+                    <span>Mises à jour</span>
+                  </button>
+                )}
+                <a
+                  className="header-more-item"
+                  role="menuitem"
+                  href={BUCKET_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() => setMoreOpen(false)}
+                >
+                  <FiUploadCloud aria-hidden="true" />
+                  <span>Contribuer</span>
+                </a>
+              </div>
+            )}
+          </div>
           <button
             className="menu-button"
             type="button"

@@ -26,6 +26,7 @@ import { emitReaderMetric, readerViewport } from './readerMetrics';
 import StructuredReader from './structured/StructuredReader';
 import { usePdfTextIndex } from './usePdfTextIndex';
 import { pdfPageContext, pdfPageText, searchPDFIndex } from './pdfTextIndex';
+import { deriveSaveStatus } from './saveStatus';
 import { useReaderAnnotations } from './useReaderAnnotations';
 import { useReaderSession } from './useReaderSession';
 import { useReaderSource } from './useReaderSource';
@@ -98,6 +99,16 @@ export default function DocumentWorkspace({
     authenticated,
     onRequireAuth,
   });
+  const derivedSaveStatus = deriveSaveStatus({
+    authenticated,
+    saving: annotations.saving,
+    error: annotations.error,
+    pendingCount: annotations.pendingCount,
+    lastSavedAt: annotations.lastSavedAt,
+  });
+  const saveStatus = derivedSaveStatus.kind === 'saved' && typeof annotations.lastSavedAt === 'number'
+    ? { ...derivedSaveStatus, title: `Enregistré à ${new Date(annotations.lastSavedAt).toLocaleTimeString('fr-FR')}` }
+    : derivedSaveStatus;
   const activeAnnotations = useMemo(() => annotations.items
     .filter((item) => item.status === 'active' && (pdfMode
       ? item.sourceRevision === pdfRevision && !item.legacy
@@ -573,6 +584,7 @@ export default function DocumentWorkspace({
         onClose={onClose}
         onToggleSidebar={toggleSidebar}
         onToggleAssistant={toggleAssistant}
+        saveStatus={saveStatus}
       />
 
 
@@ -650,7 +662,7 @@ export default function DocumentWorkspace({
               onAskAboutBlock={onAskAboutBlock}
             />
           ) : !metadata && !metadataError ? (
-            <div className="structured-reader-state"><span /><p>Vérification de l’artefact Docling…</p></div>
+            <div className="structured-reader-state"><span /><p>Vérification de la structure…</p></div>
           ) : (
             <div className="structured-reader-state error">
               <FiFileText aria-hidden="true" />
@@ -732,7 +744,7 @@ function readerStatus(metadata, error) {
     case 'structured-ready': return 'Sélection IA et citations vérifiables';
     case 'conversion-pending': return 'Conversion structurée en préparation';
     case 'artifact-failed': return 'Structure indisponible pour ce fichier';
-    case 'artifact-unavailable': return 'Service Docling temporairement indisponible';
+    case 'artifact-unavailable': return 'Service de structuration temporairement indisponible';
     case 'artifact-oversized': return 'Document trop lourd pour la structure actuelle';
     default: return 'Vérification de la structure…';
   }

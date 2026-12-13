@@ -66,7 +66,7 @@ export default function ModelViewer({ file }) {
     modes.push({ id: 'web', label: 'Aperçu Web', hint: 'Modèle converti en GLB (gratuit, fonctionne partout)' });
   }
   if (isSolidworksExtension(extension)) {
-    modes.push({ id: 'step', label: 'Exporter STEP', hint: 'Convertir avec HOOPS puis enregistrer dans le bucket' });
+    modes.push({ id: 'step', label: 'Exporter STEP', hint: 'Convertir puis enregistrer dans la bibliothèque' });
   }
   modes.push({ id: 'autodesk', label: 'Autodesk', hint: 'Viewer Autodesk (fidélité maximale, configuration requise)' });
   if (isShareCadExtension(extension)) {
