@@ -20,7 +20,7 @@ func TestChatRejectsUnknownSurface(t *testing.T) {
 	for _, surface := range []string{"pdf", "global", "READER", "library ", "reader,library"} {
 		t.Run(surface, func(t *testing.T) {
 			server := New(config.Config{BucketID: "ktongue/ENISE-SITE", HFOrigin: "http://127.0.0.1:1"})
-			response := postChat(t, server, `{"message":"bonjour","surface":`+mustJSON(t, surface)+`}`)
+			response := postChat(t, server, `{"message":"bonjour","surface":`+string(mustJSON(surface))+`}`)
 			if response.Code != http.StatusBadRequest {
 				t.Fatalf("status %d: %s", response.Code, response.Body.String())
 			}
@@ -120,11 +120,11 @@ func TestChatPDFScopeIsNeverSavedEvenWhenPersistTrue(t *testing.T) {
 		saveAttempts.Store(0)
 		anchor := testPDFAnchor(revision)
 		body := map[string]any{
-			"message":  "Explique la sélection",
-			"intent":   "explain-selection",
-			"surface":  surface,
-			"persist":  true,
-			"scope":    chatScope{Type: "document", SourcePath: "GM/cours.pdf", SourceRevision: revision, Anchor: &anchor},
+			"message": "Explique la sélection",
+			"intent":  "explain-selection",
+			"surface": surface,
+			"persist": true,
+			"scope":   chatScope{Type: "document", SourcePath: "GM/cours.pdf", SourceRevision: revision, Anchor: &anchor},
 		}
 		response := pdfTestRequest(server, http.MethodPost, "/api/chat", body, "test-session")
 		if response.Code != http.StatusOK {
@@ -147,14 +147,15 @@ func TestReaderPersonaDoesNotDependOnDocling(t *testing.T) {
 	evidence := []reader.Evidence{{CitationID: "S1", Text: "Une preuve."}}
 	ready := &documentStudy{KnowledgeSource: "docling", Retrieval: reader.Retrieval{Evidence: evidence}}
 	fallback := &documentStudy{KnowledgeSource: "source-fallback", Status: "artifact-unavailable"}
+	server := New(config.Config{})
 	for _, surface := range []string{chatSurfaceReader, chatSurfaceLibrary} {
-		withDocling := nvidiaMessages("Que dit le cours ?", "", nil, nil, chat.Profile{}, ready, surface)
-		withoutDocling := nvidiaMessages("Que dit le cours ?", "", nil, nil, chat.Profile{}, fallback, surface)
+		withDocling := server.nvidiaMessages("Que dit le cours ?", "", nil, nil, chat.Profile{}, ready, surface)
+		withoutDocling := server.nvidiaMessages("Que dit le cours ?", "", nil, nil, chat.Profile{}, fallback, surface)
 		if withDocling[0].Content != withoutDocling[0].Content {
 			t.Errorf("%s: system prompt changed with Docling availability:\n%s\n---\n%s", surface, withDocling[0].Content, withoutDocling[0].Content)
 		}
 	}
-	readerMessages := nvidiaMessages("Que dit le cours ?", "", nil, nil, chat.Profile{}, fallback, chatSurfaceReader)
+	readerMessages := server.nvidiaMessages("Que dit le cours ?", "", nil, nil, chat.Profile{}, fallback, chatSurfaceReader)
 	if readerMessages[0].Content != studySystemPrompt {
 		t.Fatalf("reader must keep the document persona when Docling is unavailable: %q", readerMessages[0].Content)
 	}
@@ -178,7 +179,8 @@ func TestStudyPersonaAndUserPromptShareTheSamePredicate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			messages := nvidiaMessages("Que dit le cours ?", "", nil, nil, chat.Profile{}, tt.study, tt.surface)
+			server := New(config.Config{})
+			messages := server.nvidiaMessages("Que dit le cours ?", "", nil, nil, chat.Profile{}, tt.study, tt.surface)
 			if len(messages) != 2 {
 				t.Fatalf("got %d messages, want 2", len(messages))
 			}
@@ -220,18 +222,18 @@ func TestReaderContractKeepsNotesAndPDFHistoryOutOfPrompt(t *testing.T) {
 	// PDFContext is a typed scope field: when an anchor is present, the server
 	// uses the selected passage only and must ignore these private passages.
 	body := map[string]any{
-		"message":  "Explique la sélection",
-		"intent":   "explain-selection",
-		"surface":  chatSurfaceReader,
-		"persist":  false,
-		"scope":    chatScope{
+		"message": "Explique la sélection",
+		"intent":  "explain-selection",
+		"surface": chatSurfaceReader,
+		"persist": false,
+		"scope": chatScope{
 			Type: "document", SourcePath: "GM/cours.pdf", SourceRevision: revision, Anchor: &anchor,
 			PDFContext: &pdfChatContext{
 				IndexedPages: 1, TotalPages: 1, Complete: true,
 				Passages: []pdfChatPassage{{Page: 1, Text: "Note privée à ne pas transmettre", Origin: "pdf-text"}},
 			},
 		},
-		"history":  []chatTurn{{Role: "user", Content: "Secret de l’historique PDF"}},
+		"history": []chatTurn{{Role: "user", Content: "Secret de l’historique PDF"}},
 	}
 	response := pdfTestRequest(server, http.MethodPost, "/api/chat", body, "")
 	if response.Code != http.StatusOK {
@@ -244,15 +246,6 @@ func TestReaderContractKeepsNotesAndPDFHistoryOutOfPrompt(t *testing.T) {
 	}
 }
 
-func mustJSON(t *testing.T, value string) string {
-	t.Helper()
-	data, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
-}
-
 func chatSaveTestServer(t *testing.T) *Server {
 	t.Helper()
 	appwrite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -261,14 +254,14 @@ func chatSaveTestServer(t *testing.T) *Server {
 	}))
 	t.Cleanup(appwrite.Close)
 	server := New(config.Config{
-		BucketID:                  "ktongue/ENISE-SITE",
-		HFOrigin:                  "http://127.0.0.1:1",
-		AppwriteEnabled:           true,
-		AppwriteEndpoint:          appwrite.URL + "/v1",
-		AppwriteProjectID:         "test-project",
-		AppwriteDatabaseID:        "test-db",
+		BucketID:                   "ktongue/ENISE-SITE",
+		HFOrigin:                   "http://127.0.0.1:1",
+		AppwriteEnabled:            true,
+		AppwriteEndpoint:           appwrite.URL + "/v1",
+		AppwriteProjectID:          "test-project",
+		AppwriteDatabaseID:         "test-db",
 		AppwriteConversationsTable: "conversations",
-		AppwriteMessagesTable:     "messages",
+		AppwriteMessagesTable:      "messages",
 	})
 	size := int64(4)
 	server.cache.SetIndex(&catalog.IndexDocument{
