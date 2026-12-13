@@ -2385,6 +2385,22 @@ rect.reader-pdf-shape { fill: rgba(255, 205, 48, .17); }
 .notes-color-dot[aria-pressed="true"] { border-color: var(--ink); transform: scale(1.18); }
 .notes-file-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 
+.notes-page-rail {
+  position: absolute; z-index: 30;
+  right: calc(12px + env(safe-area-inset-right, 0px)); top: 50%; transform: translateY(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 6px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--glass);
+  box-shadow: var(--shadow-md); backdrop-filter: blur(18px) saturate(145%); -webkit-backdrop-filter: blur(18px) saturate(145%);
+}
+.notes-page-rail button {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; border: 0; border-radius: 999px;
+  background: transparent; color: var(--ink-soft); cursor: pointer;
+}
+.notes-page-rail button:hover:not(:disabled) { background: var(--green-pale); color: var(--green-deep); }
+.notes-page-rail button:disabled { opacity: 0.35; cursor: default; }
+.notes-page-rail-label { color: var(--ink-soft); font-size: 0.68rem; font-weight: 750; white-space: nowrap; }
+@media (max-width: 640px) { .notes-page-rail { right: calc(6px + env(safe-area-inset-right, 0px)); padding: 6px 4px; } .notes-page-rail button { width: 26px; height: 26px; } .notes-page-rail-label { font-size: 0.62rem; } }
 .notes-zoom-controls {
   position: absolute; z-index: 30;
   right: calc(12px + env(safe-area-inset-right, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px));

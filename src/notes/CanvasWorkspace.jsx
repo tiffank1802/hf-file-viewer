@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FiArrowRight,
+  FiChevronDown,
+  FiChevronUp,
   FiCircle,
   FiImage,
   FiMaximize,
@@ -16,10 +18,12 @@ import {
 import {
   clampZoom,
   createElement,
+  currentPageIndexAtCenter,
   nextZ,
   pageAtPoint,
   pageRelForPoint,
   pageRelRect,
+  panToCenterElement,
   screenToCanvas,
   sortByZ,
   stripPdfPageImages,
@@ -33,7 +37,8 @@ import {
  *   grid is a viewport background whose size/position derive from
  *   zoom/pan (no backdrop-filter on the world, study §3.2).
  * - Pan: hand tool, space held, or middle mouse button on the empty
- *   world. Wheel zooms to the cursor (non-passive listener).
+ *   world. Plain wheel pans (scrolls through PDF pages); Ctrl/Cmd+wheel
+ *   or pinch zooms to the cursor (non-passive listener).
  * - Pinch: a basic two-pointer gesture (distance ratio zooms around
  *   the start midpoint's canvas point; midpoint drift pans). It is
  *   intentionally minimal — no rotation anywhere in this MVP.
@@ -175,6 +180,7 @@ export default function CanvasWorkspace({
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [panning, setPanning] = useState(false);
   const [draftPoints, setDraftPoints] = useState(null);
+  const [viewportSize, setViewportSize] = useState({ w: 0, h: 0 });
 
   const canvasId = canvas?.id ?? null;
   const elements = useMemo(
@@ -192,6 +198,21 @@ export default function CanvasWorkspace({
   useEffect(() => {
     elementsRef.current = elements;
   }, [elements]);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || typeof ResizeObserver === 'undefined') return undefined;
+    const update = () => setViewportSize({ w: viewport.clientWidth, h: viewport.clientHeight });
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, []);
+
+  const currentPdfPageIndex = useMemo(
+    () => currentPageIndexAtCenter(pdfPages, pan, zoom, viewportSize),
+    [pdfPages, pan, zoom, viewportSize],
+  );
 
   // Central emit point: every mutation funnels through here, so
   // pdf-page images are stripped before the parent can persist them.
@@ -268,20 +289,44 @@ export default function CanvasWorkspace({
     }, clamped);
   }, [applyView]);
 
-  // Wheel zoom must be non-passive so the page never scrolls instead.
+  const goToPdfPage = useCallback((index) => {
+    if (!pdfPages.length) return;
+    const clamped = Math.min(pdfPages.length - 1, Math.max(0, Math.round(index)));
+    const page = pdfPages.find((el) => el.pageIndex === clamped) || pdfPages[clamped];
+    const viewport = viewportRef.current;
+    if (!page || !viewport) return;
+    const nextPan = panToCenterElement({
+      viewport: { w: viewport.clientWidth, h: viewport.clientHeight },
+      zoom: zoomRef.current,
+      element: page,
+    });
+    if (nextPan) applyView(nextPan, zoomRef.current);
+  }, [applyView, pdfPages]);
+
+  // Plain wheel pans the world (this is how PDF pages scroll by);
+  // Ctrl/Cmd+wheel (incl. trackpad pinch) zooms to the cursor.
+  // Non-passive so the page itself never scrolls instead.
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return undefined;
     const onWheel = (event) => {
       event.preventDefault();
       const rect = viewport.getBoundingClientRect();
-      const screenPoint = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-      const factor = Math.exp(-event.deltaY * 0.0015);
-      zoomAtPoint(screenPoint, zoomRef.current * factor);
+      if (event.ctrlKey || event.metaKey) {
+        const screenPoint = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+        const factor = Math.exp(-event.deltaY * 0.0015);
+        zoomAtPoint(screenPoint, zoomRef.current * factor);
+        return;
+      }
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+      applyView({
+        x: panRef.current.x - event.deltaX * unit,
+        y: panRef.current.y - event.deltaY * unit,
+      }, zoomRef.current);
     };
     viewport.addEventListener('wheel', onWheel, { passive: false });
     return () => viewport.removeEventListener('wheel', onWheel);
-  }, [zoomAtPoint]);
+  }, [applyView, zoomAtPoint]);
 
   useEffect(() => {
     const isTypingTarget = (target) => target instanceof HTMLElement && (
@@ -297,6 +342,18 @@ export default function CanvasWorkspace({
       if ((event.key === 'Delete' || event.key === 'Backspace') && selectedId && !readOnly && !event.metaKey && !event.ctrlKey && !event.altKey) {
         event.preventDefault();
         deleteElement(selectedId);
+        return;
+      }
+      if (event.key === 'PageDown' || event.key === 'PageUp') {
+        const pages = elementsRef.current.filter((el) => el?.type === 'pdf-page');
+        if (pages.length) {
+          event.preventDefault();
+          const vp = viewportRef.current;
+          const current = vp
+            ? currentPageIndexAtCenter(pages, panRef.current, zoomRef.current, { w: vp.clientWidth, h: vp.clientHeight })
+            : null;
+          goToPdfPage((current ?? -1) + (event.key === 'PageDown' ? 1 : -1));
+        }
         return;
       }
       if (event.key === 'Escape') {
@@ -319,7 +376,7 @@ export default function CanvasWorkspace({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [deleteElement, editingId, readOnly, selectedId]);
+  }, [deleteElement, editingId, goToPdfPage, readOnly, selectedId]);
 
   function viewportPoint(event) {
     const rect = viewportRef.current?.getBoundingClientRect();
@@ -865,6 +922,32 @@ export default function CanvasWorkspace({
             />
           ) : null}
         </div>
+
+        {pdfPages.length > 0 && (
+          <div className="notes-page-rail" aria-label="Pages du PDF">
+            <button
+              type="button"
+              aria-label="Page précédente"
+              title="Page précédente"
+              disabled={(currentPdfPageIndex ?? 0) <= 0}
+              onClick={() => goToPdfPage((currentPdfPageIndex ?? 0) - 1)}
+            >
+              <FiChevronUp aria-hidden="true" />
+            </button>
+            <span className="notes-page-rail-label">
+              {(currentPdfPageIndex ?? 0) + 1} / {pdfPages.length}
+            </span>
+            <button
+              type="button"
+              aria-label="Page suivante"
+              title="Page suivante"
+              disabled={(currentPdfPageIndex ?? 0) >= pdfPages.length - 1}
+              onClick={() => goToPdfPage((currentPdfPageIndex ?? 0) + 1)}
+            >
+              <FiChevronDown aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="notes-toolbar" role="toolbar" aria-label="Outils de notes">

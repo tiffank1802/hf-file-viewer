@@ -15,7 +15,9 @@ import {
   canvasToScreen,
   clampZoom,
   createElement,
+  currentPageIndexAtCenter,
   layoutPdfPages,
+  panToCenterElement,
   nextZ,
   pageAtPoint,
   pageRelForPoint,
@@ -515,4 +517,24 @@ test('serializeCanvas never persists pdf-page images', () => {
   const serialized = serializeCanvas({ title: 'T', elements: [page] });
   assert.equal(serialized.elements[0].src, null);
   assert.equal(page.src, 'data:image/jpeg;base64,xxx', 'source element untouched');
+});
+
+test('panToCenterElement centers a page in the viewport', () => {
+  const pages = layoutPdfPages(2);
+  const pan = panToCenterElement({ viewport: { w: 800, h: 600 }, zoom: 2, element: pages[1] });
+  assert.deepEqual(pan, { x: 400 - 380 * 2, y: 300 - (1115 + PDF_PAGE_H / 2) * 2 });
+  assert.equal(panToCenterElement({ viewport: { w: 0, h: 600 }, zoom: 1, element: pages[0] }), null);
+  assert.equal(panToCenterElement({ viewport: { w: 800, h: 600 }, zoom: 1, element: null }), null);
+});
+
+test('currentPageIndexAtCenter follows the viewport center, nearest page in gaps', () => {
+  const pages = layoutPdfPages(2);
+  const viewport = { w: 800, h: 600 };
+  const centered = panToCenterElement({ viewport, zoom: 1, element: pages[1] });
+  assert.equal(currentPageIndexAtCenter(pages, centered, 1, viewport), 1);
+  // Center in the 40px gap between pages: nearest page wins.
+  const gapPan = { x: 0, y: 300 - (PDF_PAGE_H + 30) };
+  assert.equal(currentPageIndexAtCenter(pages, gapPan, 1, viewport), 1);
+  assert.equal(currentPageIndexAtCenter(pages, centered, 1, { w: 0, h: 0 }), null);
+  assert.equal(currentPageIndexAtCenter([], centered, 1, viewport), null);
 });

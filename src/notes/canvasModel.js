@@ -425,6 +425,46 @@ export function pageAtPoint(elements, point) {
 }
 
 /** Normalized point within a page element, clamped to [0, 1] on both axes. */
+/** Pan that centers an element in the viewport at the given zoom. */
+export function panToCenterElement({ viewport, zoom, element } = {}) {
+  const vw = viewport?.w ?? viewport?.width;
+  const vh = viewport?.h ?? viewport?.height;
+  if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw <= 0 || vh <= 0) return null;
+  if (!Number.isFinite(zoom) || zoom <= 0 || !element) return null;
+  if (![element.x, element.y, element.w, element.h].every(Number.isFinite)) return null;
+  return {
+    x: vw / 2 - (element.x + element.w / 2) * zoom,
+    y: vh / 2 - (element.y + element.h / 2) * zoom,
+  };
+}
+
+/**
+ * Index of the PDF page nearest the viewport center (the page under the
+ * center when inside one, otherwise the closest page by vertical distance).
+ */
+export function currentPageIndexAtCenter(pdfPages, pan, zoom, viewport) {
+  if (!Array.isArray(pdfPages) || !pdfPages.length) return null;
+  const vw = viewport?.w ?? viewport?.width;
+  const vh = viewport?.h ?? viewport?.height;
+  if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw <= 0 || vh <= 0) return null;
+  if (!pan || !Number.isFinite(zoom) || zoom <= 0) return null;
+  const center = screenToCanvas({ x: vw / 2, y: vh / 2 }, { pan, zoom });
+  const hit = pageAtPoint(pdfPages, center);
+  if (hit) return hit.pageIndex;
+  let best = null;
+  let bestDistance = Infinity;
+  for (const page of pdfPages) {
+    const top = page.y;
+    const bottom = page.y + page.h;
+    const distance = center.y < top ? top - center.y : center.y > bottom ? center.y - bottom : 0;
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = page.pageIndex;
+    }
+  }
+  return best;
+}
+
 export function pageRelForPoint(pageEl, point) {
   if (!isUsablePageElement(pageEl)) return { x: 0, y: 0 };
   const px = point?.x ?? point?.sx;
