@@ -164,7 +164,7 @@ test('Go + PDF.js : citation réelle, confidentialité du prompt et annulation d
   await expect(page.locator('.reader-selection-card')).toContainText('Energie cinetique');
   await page.getByRole('button', { name: 'Envoyer la question' }).click();
   await expect(page.locator('.reader-message.assistant').last()).toContainText('La vitesse intervient au carré');
-  await expect(page.getByText(/extraits issus de PDF.js ne sont pas vérifiés par le serveur/i)).toBeVisible();
+  await expect(page.getByText(/extraits non structurés ne sont pas vérifiés par le serveur/i)).toBeVisible();
   const prompt = JSON.stringify(stack.state.prompts[0]);
   expect(prompt).toContain('Energie cinetique');
   expect(prompt).toContain('Texte fourni par le lecteur et non vérifié côté serveur');

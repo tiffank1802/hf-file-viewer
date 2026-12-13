@@ -255,6 +255,10 @@ export function useReaderAnnotations({ sourcePath, artifactId, sourceRevision = 
   // the queue because they have no executor here). Concurrent callers share
   // the in-flight flush instead of starting a second one.
   const flushPending = useCallback(async ({ reloadAfterFlush = false } = {}) => {
+    // Nothing queued: flushing and reloading would only add a redundant
+    // GET /api/annotations. The Go limiter caps annotation calls at
+    // 10/min/IP including lists, shared across accounts on one address.
+    if (!safeReadPendingMutations().some(isAnnotationOp)) return 0;
     const generation = contextGeneration.current;
     let inFlight = flushInFlight.current;
     if (!inFlight) {
