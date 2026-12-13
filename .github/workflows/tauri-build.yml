@@ -224,10 +224,34 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Initialize & Build Tauri Android (.apk & .aab)
+      - name: Initialize Tauri Android project
+        run: npx tauri android init --ci --skip-targets-install
+
+      # Maven Central intermittently rate-limits fresh Gradle resolution
+      # (HTTP 429 seen 2026-12-13). Cache the Gradle user home between runs
+      # and retry the build below so a transient 429 cannot fail the job.
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v7
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/tauri.conf.json', 'src-tauri/gen/android/**/*.kts', 'src-tauri/gen/android/**/*.gradle', 'src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Build Tauri Android (.apk & .aab)
         run: |
-          npx tauri android init --ci --skip-targets-install
-          npx tauri android build --apk --aab --ci
+          attempt=0
+          until npx tauri android build --apk --aab --ci; do
+            attempt=$((attempt + 1))
+            if [ "$attempt" -ge 3 ]; then
+              echo "::error::Android build failed after 3 attempts."
+              exit 1
+            fi
+            echo "::warning::Android build attempt $attempt failed; retrying in 45s (transient dependency resolution)…"
+            sleep 45
+          done
 
       - name: Align & Sign Android APK + Collect AAB
         env:
