@@ -47,9 +47,10 @@ export default function DocumentWorkspace({
   const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false);
   const [mobile, setMobile] = useState(isMobileReader);
   const [zoom, setZoom] = useState(() => (isMobileReader() ? 0.68 : 1.15));
-  const [viewMode, setViewMode] = useState(documentFile.kind === 'pdf' ? 'pdf' : 'structured');
+  const pdfMode = documentFile.kind === 'pdf';
+  const viewMode = pdfMode ? 'pdf' : 'structured';
   const [sidebarOpen, setSidebarOpen] = useState(() => typeof window === 'undefined' || window.innerWidth > 1100);
-  const [sidebarTab, setSidebarTab] = useState('outline');
+  const [sidebarTab, setSidebarTab] = useState(() => pdfMode ? 'annotations' : 'outline');
   const [assistantOpen, setAssistantOpen] = useState(() => !isMobileReader());
   const [noteSelection, setNoteSelection] = useState(null);
   const [geometryMode, setGeometryMode] = useState('');
@@ -63,19 +64,15 @@ export default function DocumentWorkspace({
   const pdfRef = useRef(null);
   const structuredRef = useRef(null);
   const selectionToolbarRef = useRef(null);
-
-  const selectStructured = useCallback(() => setViewMode('structured'), [setViewMode]);
+  const [sourceRevisionHint, setSourceRevisionHint] = useState('');
   const source = useReaderSource({
     sourcePath: documentFile.path,
     kind: documentFile.kind,
     setPageCount,
-    selectStructured,
+    sourceRevision: sourceRevisionHint,
   });
   const { metadata, metadataError, pdfIdentity, retryMetadataIfFailed } = source;
   const [session, sessionActions] = useReaderSession({ sourcePath: documentFile.path, mode: viewMode });
-
-  const pdfAvailable = documentFile.kind === 'pdf' || Boolean(metadata?.capabilities?.pdf);
-  const pdfMode = viewMode === 'pdf' && documentFile.kind === 'pdf';
   const structuredReady = metadata?.status === 'structured-ready';
   const pdfUrl = pdfReaderUrl(documentFile.path, pdfIdentity.revision);
   const currentPdf = pdfDocument?.url === pdfUrl ? pdfDocument.pdf : null;
@@ -83,6 +80,9 @@ export default function DocumentWorkspace({
     ? (pdfIdentity.strategy === 'strong-etag' ? pdfIdentity.revision : pdfIdentity.strategy === 'sha256' ? pdfHash : '')
     : '';
   const ready = pdfMode ? Boolean(pdfRevision) : structuredReady;
+  useEffect(() => { setSourceRevisionHint(pdfRevision); }, [pdfRevision]);
+  const readerMetadata = pdfMode && (!pdfRevision || metadata?.sourcePath !== documentFile.path || metadata?.sourceRevision !== pdfRevision) ? null : metadata;
+  const outlineItems = (readerMetadata?.outline || []).filter((item) => !pdfMode || (item.page > 0 && item.page <= pageCount));
   const pdfIndex = usePdfTextIndex(pdfMode ? currentPdf : null, pdfRevision);
 
   const annotations = useReaderAnnotations({
@@ -212,6 +212,7 @@ export default function DocumentWorkspace({
   }, [currentPdf, pdfIdentity]);
 
   useEffect(() => {
+
     const params = new URLSearchParams();
     params.set('path', documentFile.path);
     if (session.activePage > 1) params.set('page', String(session.activePage));
@@ -348,8 +349,18 @@ export default function DocumentWorkspace({
     });
   }, [pdfMode, pdfRevision, viewMode, mobile, sessionActions, setSelectionError, setSidebarOpen]);
 
+  const openOutlineItem = useCallback((item) => {
+    if (Number(item?.page) > 0) sessionActions.setPage(Number(item.page));
+    if (viewMode === 'structured') void structuredRef.current?.scrollToBlock(item?.blockId, item?.ordinal);
+    else if (item.page > 0) {
+      pdfRef.current?.scrollToPage(item.page, 'auto');
+      sessionActions.cite({ page: item.page, matchText: item.label, navigationId: Symbol() });
+      if (mobile) setSidebarOpen(false);
+    }
+  }, [mobile, viewMode, sessionActions, setSidebarOpen]);
+
   const openCitation = useCallback((citation) => {
-    if (pdfMode && citation?.sourceRevision && citation.sourceRevision !== pdfRevision) {
+    if (pdfMode && ((citation?.sourcePath && citation.sourcePath !== documentFile.path) || (citation?.sourceRevision && citation.sourceRevision !== pdfRevision))) {
       setSelectionError('Cette citation appartient à une autre version du PDF.');
       return;
     }
@@ -361,13 +372,21 @@ export default function DocumentWorkspace({
     if (viewMode === 'structured') void structuredRef.current?.scrollToBlock(blockId);
     else {
       if (!targetPage) return;
-      void pdfRef.current?.scrollToAnchor(targetPage, citation?.segments);
+      if (citation?.segments?.length) void pdfRef.current?.scrollToAnchor(targetPage, citation.segments);
+      else pdfRef.current?.scrollToPage(targetPage, 'auto');
       if (mobile) setAssistantOpen(false);
     }
     sessionActions.cite(citation?.segments?.length
       ? { page: targetPage, segments: citation.segments, sourceRevision: citation?.sourceRevision }
-      : { page: targetPage, blockId, bbox: citation?.bbox || null, sourceRevision: citation?.sourceRevision });
-  }, [pdfMode, pdfRevision, viewMode, mobile, sessionActions, setSelectionError, setAssistantOpen]);
+      : {
+          page: targetPage,
+          blockId,
+          bbox: pdfMode ? null : citation?.bbox || null,
+          matchText: pdfMode && citation?.origin === 'docling' && citation?.verified === true && citation.sourceRevision === pdfRevision ? citation.text : '',
+          navigationId: Symbol(),
+          sourceRevision: citation?.sourceRevision,
+        });
+  }, [pdfMode, pdfRevision, viewMode, mobile, sessionActions, setSelectionError, setAssistantOpen, documentFile.path]);
 
   // A citation surfaced during generation is a live preview: it updates the
   // session highlight but never scrolls or changes the explicit page target.
@@ -382,16 +401,6 @@ export default function DocumentWorkspace({
     if (pdfMode && citation.sourceRevision && citation.sourceRevision !== pdfRevision) return;
     sessionActions.cite(options?.final ? citation : { ...citation, source: 'stream' });
   }, [pdfMode, pdfRevision, session.staleRevision, sessionActions]);
-
-  const selectViewMode = useCallback((mode) => {
-    if (mode === 'pdf') setPdfTargetPage(session.activePage);
-    invalidateCapture();
-    sessionActions.clearAnchor();
-    setSelectionUi(null);
-    window.getSelection()?.removeAllRanges();
-    setViewMode(mode);
-    emitReaderMetric('mode-change', { mode, kind: documentFile.kind });
-  }, [session.activePage, documentFile.kind, invalidateCapture, sessionActions, setPdfTargetPage, setSelectionUi, setViewMode]);
 
   const toggleSidebar = useCallback(() => {
     const next = !sidebarOpen;
@@ -468,10 +477,8 @@ export default function DocumentWorkspace({
         </div>
       )}
       <ReaderHeader
-        title={metadata?.title || documentFile.name}
+        title={readerMetadata?.title || documentFile.name}
         path={documentFile.path}
-        pdfAvailable={pdfAvailable}
-        structuredReady={structuredReady}
         pdfView={viewMode === 'pdf'}
         page={session.activePage}
         pageCount={pageCount}
@@ -481,10 +488,10 @@ export default function DocumentWorkspace({
         sidebarOpen={sidebarOpen}
         assistantOpen={assistantOpen}
         onClose={onClose}
-        onSelectViewMode={selectViewMode}
         onToggleSidebar={toggleSidebar}
         onToggleAssistant={toggleAssistant}
       />
+
 
       <div className="reader-body">
         {mobile && sidebarOpen && (
@@ -506,7 +513,7 @@ export default function DocumentWorkspace({
           online={online}
           authenticated={authenticated}
           onRequireAuth={onRequireAuth}
-          outline={metadata?.outline}
+          outline={outlineItems}
           page={session.activePage}
           annotations={annotations}
           tab={sidebarTab}
@@ -514,11 +521,7 @@ export default function DocumentWorkspace({
           onClose={() => setSidebarOpen(false)}
           onRetryMetadata={source.retryMetadata}
           onOpenAnnotation={openAnnotation}
-          onOpenOutline={(item) => {
-            if (Number(item?.page) > 0) sessionActions.setPage(Number(item.page));
-            if (viewMode === 'structured') void structuredRef.current?.scrollToBlock(item?.blockId, item?.ordinal);
-            else changePage(item?.page || 1);
-          }}
+          onOpenOutline={openOutlineItem}
           onExportAnnotations={pdfMode ? () => exportPDFAnnotations(annotations.items, documentFile.path, pdfRevision) : undefined}
         />
 
@@ -531,7 +534,7 @@ export default function DocumentWorkspace({
             if (!geometryMode && event.shiftKey) window.setTimeout(() => void selectionCapture.capture(true), 0);
           }}
         >
-          {viewMode === 'pdf' && pdfAvailable ? (
+          {pdfMode ? (
             <PdfReader
               ref={pdfRef}
               url={pdfUrl}
@@ -575,7 +578,7 @@ export default function DocumentWorkspace({
         <ReaderAssistant
           key={`${documentFile.path}:${viewMode}`}
           document={{
-            ...metadata,
+            ...readerMetadata,
             sourcePath: documentFile.path,
             pdfMode,
             sourceRevision: pdfRevision,

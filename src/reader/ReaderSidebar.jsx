@@ -70,7 +70,7 @@ export default function ReaderSidebar({
                 {item.page > 0 && <small>{item.page}</small>}
               </button>
             )) : (
-              <p>{metadataError || 'Le plan apparaîtra lorsque la structure sera disponible.'}</p>
+              <p>{pdfMode ? 'Aucun plan vérifié disponible pour ce PDF.' : metadataError || 'Le plan apparaîtra lorsque la structure sera disponible.'}</p>
             )}
           </nav>
         </div>

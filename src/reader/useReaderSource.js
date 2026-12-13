@@ -8,7 +8,7 @@ import { emitReaderMetric, metricBucket } from './readerMetrics';
  * the reader session. The SHA-256 fallback stays in the workspace because it
  * depends on the loaded PDF document.
  */
-export function useReaderSource({ sourcePath, kind, setPageCount, selectStructured }) {
+export function useReaderSource({ sourcePath, kind, setPageCount, sourceRevision = '' }) {
   const [metadata, setMetadata] = useState(null);
   const [metadataError, setMetadataError] = useState('');
   const [metadataAttempt, setMetadataAttempt] = useState(0);
@@ -35,16 +35,15 @@ export function useReaderSource({ sourcePath, kind, setPageCount, selectStructur
   const retryPDF = useCallback(() => setPdfIdentityAttempt((value) => value + 1), []);
 
   useEffect(() => {
-    if (!sourcePath) return undefined;
+    if (!sourcePath || (kind === 'pdf' && !sourceRevision)) return undefined;
     const controller = new AbortController();
     metadataStartedAt.current = performance.now();
     setMetadata(null);
     setMetadataError('');
     metadataErrorRef.current = '';
-    fetchReaderDocument(sourcePath, '', controller.signal)
+    fetchReaderDocument(sourcePath, '', controller.signal, kind === 'pdf' ? sourceRevision : '')
       .then((value) => {
         setMetadata(value);
-        if (kind !== 'pdf' && !value.capabilities?.pdf) selectStructured?.();
         if (kind !== 'pdf' && Number(value.pageCount) > 0) setPageCount?.(Number(value.pageCount));
         emitReaderMetric('metadata', {
           kind: value.kind || kind,
@@ -67,7 +66,7 @@ export function useReaderSource({ sourcePath, kind, setPageCount, selectStructur
         }
       });
     return () => controller.abort();
-  }, [kind, sourcePath, metadataAttempt, selectStructured, setPageCount]);
+  }, [kind, sourcePath, metadataAttempt, setPageCount, sourceRevision]);
 
   const retryMetadata = useCallback(() => setMetadataAttempt((value) => value + 1), []);
   const retryMetadataIfFailed = useCallback(() => {
