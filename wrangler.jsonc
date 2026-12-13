@@ -43,5 +43,13 @@
 			"id": "dffc5c6a27c443a5ace774e5fc9aeed7",
 			"remote": true
 		}
+	],
+	"d1_databases": [
+		{
+			"binding": "USER_DB",
+			"database_name": "enise-users",
+			"database_id": "e8598017-3ffd-465c-a0c3-6f75b82330fa",
+			"migrations_dir": "migrations"
+		}
 	]
 }
