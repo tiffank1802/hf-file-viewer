@@ -17,8 +17,12 @@ import {
   clampZoom,
   createElement,
   nextZ,
+  pageAtPoint,
+  pageRelForPoint,
+  pageRelRect,
   screenToCanvas,
   sortByZ,
+  stripPdfPageImages,
 } from './canvasModel.js';
 
 /**
@@ -39,8 +43,12 @@ import {
  *
  * Props: canvas {id,title,documentPath,elements}, onChange(elements)
  * (parent applies state immediately and debounces persistence),
- * onNotice?(message), readOnly?. All rendering is plain React text —
- * no innerHTML.
+ * onNotice?(message), readOnly?, loadPdfPageImage?(pageIndex) ->
+ * Promise<dataURL>. pdf-page elements merged into canvas.elements by
+ * the parent render here as locked backdrops (pointer-events: none,
+ * loaded lazily near the viewport); every onChange emission strips
+ * their images via stripPdfPageImages so dataURLs are never persisted.
+ * All rendering is plain React text — no innerHTML.
  */
 
 const WORLD_SIZE = 8000;
@@ -66,7 +74,88 @@ function positiveMod(value, size) {
   return ((value % size) + size) % size;
 }
 
-export default function CanvasWorkspace({ canvas, onChange, onNotice, readOnly = false }) {
+/**
+ * Locked PDF page backdrop. The page image loads only when the page
+ * nears the viewport (600px margin around the viewport element);
+ * until then a white placeholder shows the French page label. The
+ * whole backdrop ignores pointer events, so drawing/selecting works
+ * straight over the page. Rendered before the ink layer in the world
+ * so strokes paint above the paper.
+ */
+function PdfPageImage({ element, style, loadPdfPageImage, viewportRef }) {
+  const hostRef = useRef(null);
+  const loadedForRef = useRef(null);
+  const pageIndex = Number.isInteger(element.pageIndex) && element.pageIndex >= 0
+    ? element.pageIndex
+    : 0;
+  const [nearViewport, setNearViewport] = useState(false);
+  const [src, setSrc] = useState(
+    typeof element.src === 'string' && element.src ? element.src : null,
+  );
+
+  useEffect(() => {
+    if (typeof element.src === 'string' && element.src) setSrc(element.src);
+  }, [element.src]);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host || typeof IntersectionObserver === 'undefined') {
+      setNearViewport(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting) {
+        setNearViewport(true);
+        observer.disconnect();
+      }
+    }, { root: viewportRef?.current ?? null, rootMargin: '600px', threshold: 0 });
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [pageIndex, viewportRef]);
+
+  useEffect(() => {
+    if (!nearViewport) return undefined;
+    const loader = loadPdfPageImage;
+    if (typeof loader !== 'function') return undefined;
+    if (loadedForRef.current?.pageIndex === pageIndex && loadedForRef.current?.loader === loader) {
+      return undefined;
+    }
+    loadedForRef.current = { pageIndex, loader };
+    let active = true;
+    Promise.resolve()
+      .then(() => loader(pageIndex))
+      .then((url) => {
+        if (active && typeof url === 'string' && url) setSrc(url);
+      })
+      .catch(() => {
+        // Keep the placeholder; clearing the marker allows a retry
+        // the next time the loader identity or visibility changes.
+        if (active) loadedForRef.current = null;
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadPdfPageImage, nearViewport, pageIndex]);
+
+  return (
+    <div
+      ref={hostRef}
+      className="pdf-page-element"
+      style={{ ...style, pointerEvents: 'none' }}
+      aria-label={`Page ${pageIndex + 1}`}
+    >
+      {src ? (
+        <img src={src} alt="" draggable={false} />
+      ) : (
+        <div className="pdf-page-label">{`Page ${pageIndex + 1}`}</div>
+      )}
+    </div>
+  );
+}
+
+export default function CanvasWorkspace({
+  canvas, onChange, onNotice, readOnly = false, loadPdfPageImage,
+}) {
   const viewportRef = useRef(null);
   const fileInputRef = useRef(null);
   const dragRef = useRef(null);
@@ -92,14 +181,24 @@ export default function CanvasWorkspace({ canvas, onChange, onNotice, readOnly =
     () => (Array.isArray(canvas?.elements) ? canvas.elements : []),
     [canvas],
   );
+  // Backdrop pages ride inside the merged elements array (the parent
+  // owns the layout); creation handlers tag new elements with the
+  // page they were created on.
+  const pdfPages = useMemo(
+    () => elements.filter((element) => element?.type === 'pdf-page'),
+    [elements],
+  );
 
   useEffect(() => {
     elementsRef.current = elements;
   }, [elements]);
 
+  // Central emit point: every mutation funnels through here, so
+  // pdf-page images are stripped before the parent can persist them.
   const updateElements = useCallback((next) => {
-    elementsRef.current = next;
-    onChange?.(next);
+    const stripped = stripPdfPageImages(next);
+    elementsRef.current = stripped;
+    onChange?.(stripped);
   }, [onChange]);
 
   const updateElement = useCallback((id, patch) => {
@@ -109,10 +208,31 @@ export default function CanvasWorkspace({ canvas, onChange, onNotice, readOnly =
   }, [updateElements]);
 
   const deleteElement = useCallback((id) => {
+    // Backdrop pages are locked: they can never be deleted from here.
+    if (elementsRef.current.some((item) => item?.id === id && item.type === 'pdf-page')) return;
     updateElements(elementsRef.current.filter((item) => item.id !== id));
     setSelectedId((current) => (current === id ? null : current));
     setEditingId((current) => (current === id ? null : current));
   }, [updateElements]);
+
+  /**
+   * Tag a freshly created element with its containing PDF page:
+   * {pdfPageIndex, rel} where rel is the normalized point, or the
+   * normalized rect when a final bbox (shape/ink) is supplied.
+   * Elements created off-page keep no page metadata.
+   */
+  function withCreationPageMeta(element, rectCanvas = null) {
+    const anchorPoint = rectCanvas
+      ? { x: rectCanvas.x, y: rectCanvas.y }
+      : { x: element.x, y: element.y };
+    const page = pageAtPoint(pdfPages, anchorPoint);
+    if (!page || !Number.isInteger(page.pageIndex) || page.pageIndex < 0) return element;
+    return {
+      ...element,
+      pdfPageIndex: page.pageIndex,
+      rel: rectCanvas ? pageRelRect(page, rectCanvas) : pageRelForPoint(page, anchorPoint),
+    };
+  }
 
   // A new canvas starts from a fresh view with nothing selected.
   useEffect(() => {
@@ -291,11 +411,14 @@ export default function CanvasWorkspace({ canvas, onChange, onNotice, readOnly =
     }
 
     if (tool === 'text' || tool === 'sticky' || tool === 'shape') {
-      const element = createElement(tool, canvasPoint, {
+      const created = createElement(tool, canvasPoint, {
         z: nextZ(elementsRef.current),
         ...(color ? { color } : {}),
         ...(tool === 'shape' ? { shapeKind } : {}),
       });
+      const element = tool === 'shape'
+        ? withCreationPageMeta(created, { x: created.x, y: created.y, w: created.w, h: created.h })
+        : withCreationPageMeta(created);
       updateElements([...elementsRef.current, element]);
       setSelectedId(element.id);
       setTool('select');
@@ -420,10 +543,13 @@ export default function CanvasWorkspace({ canvas, onChange, onNotice, readOnly =
     if (drag.kind === 'ink') {
       setDraftPoints(null);
       if (drag.points.length >= 2 && !readOnly) {
-        const element = createElement('ink', drag.points[0], {
+        const created = createElement('ink', drag.points[0], {
           points: drag.points,
           z: nextZ(elementsRef.current),
           ...(color ? { color } : {}),
+        });
+        const element = withCreationPageMeta(created, {
+          x: created.x, y: created.y, w: created.w, h: created.h,
         });
         updateElements([...elementsRef.current, element]);
         setSelectedId(element.id);
@@ -450,10 +576,11 @@ export default function CanvasWorkspace({ canvas, onChange, onNotice, readOnly =
     if (!file || readOnly) return;
     const center = canvasCenterPoint();
     if (file.size >= MAX_IMAGE_BYTES) {
-      const element = createElement('text', center, {
+      const created = createElement('text', center, {
         z: nextZ(elementsRef.current),
         text: 'Image trop volumineuse',
       });
+      const element = withCreationPageMeta(created);
       updateElements([...elementsRef.current, element]);
       setSelectedId(element.id);
       onNotice?.('Image trop volumineuse : 256 Ko maximum. Une note a été ajoutée à la place.');
@@ -461,13 +588,14 @@ export default function CanvasWorkspace({ canvas, onChange, onNotice, readOnly =
     }
     const reader = new FileReader();
     reader.onload = () => {
-      const element = createElement('image', {
+      const created = createElement('image', {
         x: center.x - 110,
         y: center.y - 80,
       }, {
         z: nextZ(elementsRef.current),
         src: String(reader.result || ''),
       });
+      const element = withCreationPageMeta(created);
       updateElements([...elementsRef.current, element]);
       setSelectedId(element.id);
       setTool('select');
@@ -595,7 +723,15 @@ export default function CanvasWorkspace({ canvas, onChange, onNotice, readOnly =
     if (element.type === 'shape' && element.shapeKind !== 'arrow') {
       const stroke = element.color || '#0a84ff';
       style.border = `2px solid ${stroke}`;
-      style.backgroundColor = withAlpha(stroke, 0.18);
+      // Imported highlights carry fillOpacity (0.35); plain shapes keep
+      // the historical 0.18 wash.
+      const fillOpacity = Number.isFinite(element.fillOpacity)
+        ? Math.min(1, Math.max(0, element.fillOpacity))
+        : 0.18;
+      style.backgroundColor = withAlpha(stroke, fillOpacity);
+    }
+    if (element.status === 'needs-review') {
+      style.opacity = 0.55;
     }
     return style;
   }
@@ -629,6 +765,16 @@ export default function CanvasWorkspace({ canvas, onChange, onNotice, readOnly =
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
           }}
         >
+          {sorted.filter((element) => element.type === 'pdf-page').map((element) => (
+            <PdfPageImage
+              key={element.id}
+              element={element}
+              style={elementStyle(element)}
+              loadPdfPageImage={loadPdfPageImage}
+              viewportRef={viewportRef}
+            />
+          ))}
+
           <svg
             className="notes-ink-layer"
             width={WORLD_SIZE}
@@ -648,7 +794,11 @@ export default function CanvasWorkspace({ canvas, onChange, onNotice, readOnly =
                     strokeWidth={isSelected ? 4 : 3}
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    style={{ pointerEvents: 'stroke', cursor: readOnly ? 'default' : 'pointer' }}
+                    style={{
+                      pointerEvents: 'stroke',
+                      cursor: readOnly ? 'default' : 'pointer',
+                      opacity: element.status === 'needs-review' ? 0.55 : undefined,
+                    }}
                     onPointerDown={(event) => onElementPointerDown(event, element)}
                   />
                   {points.length === 1 ? (
@@ -669,7 +819,7 @@ export default function CanvasWorkspace({ canvas, onChange, onNotice, readOnly =
             ) : null}
           </svg>
 
-          {sorted.filter((element) => element.type !== 'ink').map((element) => {
+          {sorted.filter((element) => element.type !== 'ink' && element.type !== 'pdf-page').map((element) => {
             const isSelected = selectedId === element.id;
             const className = [
               'notes-element',

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { FiFileText, FiHome, FiPlus, FiSearch, FiTrash2 } from 'react-icons/fi';
+import { FiFileText, FiHome, FiPlus, FiSearch, FiTrash2, FiX } from 'react-icons/fi';
 import { useAuth } from '../hooks/useAuth.js';
+import { pendingAnnotationItems } from '../reader/useReaderAnnotations.js';
+import { listPDFAnnotations } from '../services/annotations.js';
+import { fileProxyUrl } from '../services/api.js';
 import {
   CANVASES_CHANGED_EVENT,
   createCanvas,
@@ -18,6 +21,9 @@ import {
   writeLocalCanvas,
 } from '../services/canvasesApi.js';
 import { readPendingMutations, removeMutation } from '../services/mutationQueue.js';
+import { fetchPDFRevision, hashPDFBytes } from '../services/reader.js';
+import { isTauriRuntime } from '../utils/runtime.js';
+import { layoutPdfPages, pdfAnnotationToElements, stripPdfPageImages } from './canvasModel.js';
 import CanvasWorkspace from './CanvasWorkspace.jsx';
 
 /**
@@ -48,6 +54,28 @@ function formatDate(value) {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString('fr-FR');
 }
 
+/**
+ * Source annotation id carried by a converted canvas element. The
+ * pdfAnnotationToElements contract exposes it as element metadata, so
+ * accept the top-level field as well as the nested meta spellings.
+ */
+function sourceAnnotationIdOf(element) {
+  if (!element || typeof element !== 'object') return '';
+  const value = element.sourceAnnotationId
+    ?? element.meta?.sourceAnnotationId
+    ?? element.pdfAnnotation?.sourceAnnotationId
+    ?? element.annotationId;
+  return value == null || value === '' ? '' : String(value);
+}
+
+function sameElements(left, right) {
+  try {
+    return JSON.stringify(left) === JSON.stringify(right);
+  } catch {
+    return false;
+  }
+}
+
 export default function NotesApp() {
   const auth = useAuth();
   const isAuthenticated = auth.isAuthenticated;
@@ -63,6 +91,12 @@ export default function NotesApp() {
   const [saveState, setSaveState] = useState('idle'); // idle | pending | saved | local
   const [notice, setNotice] = useState('');
   const [armedDeleteId, setArmedDeleteId] = useState(null);
+  // PDF integration state, all keyed by canvas/document so a stale result
+  // from a previous canvas can never render under a newly opened one.
+  const [pdfPageLoaderState, setPdfPageLoaderState] = useState({ documentPath: '', loader: null });
+  const [pdfUnavailableFor, setPdfUnavailableFor] = useState({ canvasId: null, documentPath: '', unavailable: false });
+  const [importedBanner, setImportedBanner] = useState({ canvasId: null, documentPath: '', count: 0 });
+  const [importBannerDismissed, setImportBannerDismissed] = useState(false);
 
   const saveTimerRef = useRef(null);
   const scheduledForRef = useRef(null);
@@ -70,6 +104,11 @@ export default function NotesApp() {
   const previousAuthenticatedRef = useRef(false);
   const noticeTimerRef = useRef(null);
   const openRequestRef = useRef(0);
+  // Pdf.js proxies cached per documentPath for the whole session: switching
+  // away from a document and back must not reload its PDF bytes.
+  const pdfProxyCacheRef = useRef(new Map());
+  const pdfPageImageCacheRef = useRef(new Map());
+  const pdfContextRef = useRef('');
 
   useEffect(() => {
     currentCanvasRef.current = currentCanvas;
@@ -259,8 +298,15 @@ export default function NotesApp() {
 
   const persistCanvas = useCallback(async (snapshot) => {
     if (!snapshot?.id) return;
+    // Rendered PDF page data URLs are session-only: persisted canvases keep
+    // pdf-page placeholders with src=null so page images never reach the
+    // server payload, the queued upsert, or the local mirror.
+    const strippedSnapshot = {
+      ...snapshot,
+      elements: stripPdfPageImages(Array.isArray(snapshot.elements) ? snapshot.elements : []),
+    };
     try {
-      const result = await saveCanvasSmart(snapshot, { isAuthenticated, userId });
+      const result = await saveCanvasSmart(strippedSnapshot, { isAuthenticated, userId });
       if (result?.queued) {
         setSaveState('local');
       } else {
@@ -283,7 +329,7 @@ export default function NotesApp() {
     } catch {
       // saveCanvasSmart already queues on server failure; this is a
       // last-resort guard so a surprise throw never loses the mirror.
-      writeLocalCanvas(snapshot);
+      writeLocalCanvas(strippedSnapshot);
       setSaveState('local');
     }
   }, [isAuthenticated, userId]);
@@ -299,7 +345,7 @@ export default function NotesApp() {
     }, SAVE_DEBOUNCE_MS);
   }, [persistCanvas]);
 
-  function applyCanvasSnapshot(snapshot) {
+  const applyCanvasSnapshot = useCallback((snapshot) => {
     currentCanvasRef.current = snapshot;
     setCurrentCanvas(snapshot);
     setCanvases((previous) => {
@@ -312,7 +358,243 @@ export default function NotesApp() {
       )));
     });
     scheduleSave(snapshot);
-  }
+  }, [scheduleSave]);
+
+  const currentCanvasId = currentCanvas?.id ?? null;
+  const currentDocumentPath = currentCanvas?.documentPath || null;
+
+  /**
+   * Lazily load the pdf.js proxy for a document and cache the promise per
+   * documentPath for the session. The pdfPages module is imported
+   * dynamically so /notes without a document never pulls in pdf.js.
+   * Failures are evicted from the cache so a later open can retry.
+   */
+  const loadPdfProxyCached = useCallback((documentPath) => {
+    const cached = pdfProxyCacheRef.current.get(documentPath);
+    if (cached) return cached;
+    let promise;
+    promise = (async () => {
+      const pdfPages = await import('./pdfPages.js');
+      const proxy = await pdfPages.loadPdfProxy(fileProxyUrl(documentPath), { isTauri: isTauriRuntime() });
+      if (!proxy) {
+        if (pdfProxyCacheRef.current.get(documentPath) === promise) {
+          pdfProxyCacheRef.current.delete(documentPath);
+        }
+        return null;
+      }
+      return { pdfPages, proxy };
+    })();
+    pdfProxyCacheRef.current.set(documentPath, promise);
+    promise.catch(() => {
+      if (pdfProxyCacheRef.current.get(documentPath) === promise) {
+        pdfProxyCacheRef.current.delete(documentPath);
+      }
+    });
+    return promise;
+  }, []);
+
+  /**
+   * Rendered page images are cached per document, not globally: the
+   * pdfPages cache key is only pageIndex@scale, so sharing one Map across
+   * documents would serve the previous PDF's pages after a document switch.
+   */
+  const pageImageCacheFor = useCallback((documentPath) => {
+    let cache = pdfPageImageCacheRef.current.get(documentPath);
+    if (!cache) {
+      cache = new Map();
+      pdfPageImageCacheRef.current.set(documentPath, cache);
+    }
+    return cache;
+  }, []);
+
+  /**
+   * PDF-backed canvases: resolve the source revision (strong ETag first,
+   * SHA-256 of the proxy bytes as fallback, mirroring DocumentWorkspace /
+   * PreviewModal), merge the PDF page placeholders under the user's
+   * elements once the proxy reports its page count, then import reader
+   * annotations idempotently. Everything is best-effort and async: the
+   * canvas stays fully editable before (and even if) the PDF never loads.
+   * The effect is keyed by canvas id + documentPath (+ auth), never by the
+   * elements array, so user edits do not retrigger it — but switching away
+   * and back re-checks for new reader annotations, deduped by
+   * sourceAnnotationId.
+   */
+  useEffect(() => {
+    const contextKey = `${currentCanvasId ?? ''}|${currentDocumentPath ?? ''}`;
+    if (pdfContextRef.current !== contextKey) {
+      pdfContextRef.current = contextKey;
+      setPdfPageLoaderState({ documentPath: '', loader: null });
+      setPdfUnavailableFor({ canvasId: currentCanvasId, documentPath: currentDocumentPath || '', unavailable: false });
+      setImportedBanner({ canvasId: currentCanvasId, documentPath: currentDocumentPath || '', count: 0 });
+      setImportBannerDismissed(false);
+    }
+    if (!currentCanvasId || !currentDocumentPath || authStatus === 'loading') return undefined;
+
+    let cancelled = false;
+    const controller = new AbortController();
+    const contextCanvasId = currentCanvasId;
+    const contextDocumentPath = currentDocumentPath;
+    const contextIsAuthenticated = isAuthenticated;
+
+    void (async () => {
+      // Start loading the proxy right away: it feeds both the SHA-256
+      // fallback hash and the page layout below.
+      const proxyPromise = loadPdfProxyCached(contextDocumentPath).catch(() => null);
+
+      let identity = null;
+      let revisionFailed = false;
+      try {
+        identity = await fetchPDFRevision(contextDocumentPath, controller.signal);
+      } catch (error) {
+        if (error?.name === 'AbortError') return;
+        revisionFailed = true;
+      }
+      if (cancelled) return;
+
+      const proxyInfo = await proxyPromise;
+      if (cancelled) return;
+      const proxy = proxyInfo?.proxy ?? null;
+      const pdfPages = proxyInfo?.pdfPages ?? null;
+
+      let sourceRevision = '';
+      if (identity?.strategy === 'strong-etag') {
+        sourceRevision = identity.revision || '';
+      } else if (identity?.strategy === 'sha256' && proxy) {
+        const maxHashBytes = Number(identity.maxHashBytes) || 64 * 1024 * 1024;
+        if (Number(identity.size) > maxHashBytes) {
+          revisionFailed = true;
+        } else {
+          try {
+            sourceRevision = await hashPDFBytes(proxy, maxHashBytes);
+          } catch {
+            revisionFailed = true;
+            sourceRevision = '';
+          }
+        }
+      } else {
+        revisionFailed = true;
+      }
+      if (!sourceRevision) revisionFailed = true;
+      if (cancelled) return;
+
+      setPdfUnavailableFor({
+        canvasId: contextCanvasId,
+        documentPath: contextDocumentPath,
+        unavailable: !proxy || revisionFailed,
+      });
+      // Per spec, a failed revision (or PDF load) imports no pages: the
+      // canvas remains fully usable and the subtle notice above explains
+      // why no preview appears. Annotation import needs the revision too.
+      if (!proxy || revisionFailed) return;
+
+      const numPages = Number(proxy?.numPages);
+      const pagesByIndex = Number.isFinite(numPages) && numPages > 0 ? layoutPdfPages(numPages) : [];
+      if (pagesByIndex.length === 0) {
+        setPdfUnavailableFor({ canvasId: contextCanvasId, documentPath: contextDocumentPath, unavailable: true });
+      }
+      if (proxy && typeof pdfPages?.renderPdfPageImage === 'function') {
+        const pageImageCache = pageImageCacheFor(contextDocumentPath);
+        setPdfPageLoaderState({
+          documentPath: contextDocumentPath,
+          loader: (pageIndex) => pdfPages.renderPdfPageImage(proxy, pageIndex, { cache: pageImageCache }),
+        });
+      }
+      // Without a page layout there is nothing to merge or position
+      // annotations against; any pdf-page elements already in the canvas
+      // are left untouched rather than stripped on a transient failure.
+      if (pagesByIndex.length === 0) return;
+
+      let annotationItems = [];
+      if (sourceRevision) {
+        if (contextIsAuthenticated) {
+          try {
+            const payload = await listPDFAnnotations(contextDocumentPath, sourceRevision, controller.signal);
+            if (Array.isArray(payload?.items)) annotationItems.push(...payload.items);
+          } catch (error) {
+            if (cancelled || error?.name === 'AbortError') return;
+            // Pages stay usable; the server list is retried on next open.
+          }
+        }
+        if (cancelled) return;
+        // Queued guest creates (and authenticated users' still-queued
+        // creates) import too, but only against a known revision: with an
+        // empty identity pendingAnnotationItems would match nothing.
+        try {
+          const pending = pendingAnnotationItems(readPendingMutations(), {
+            sourcePath: contextDocumentPath,
+            annotationIdentity: sourceRevision,
+            pdfMode: true,
+          });
+          if (Array.isArray(pending)) annotationItems.push(...pending);
+        } catch {
+          // An unreadable queue must not block the server items above.
+        }
+      }
+      if (cancelled) return;
+
+      // Merge against the latest snapshot so edits made while the PDF was
+      // loading are preserved verbatim (user elements win).
+      const latest = currentCanvasRef.current;
+      if (!latest || String(latest.id) !== String(contextCanvasId) || latest.documentPath !== contextDocumentPath) return;
+      const existing = Array.isArray(latest.elements) ? latest.elements : [];
+      const userElements = existing.filter((element) => element?.type !== 'pdf-page');
+      const existingSourceIds = new Set(userElements.map(sourceAnnotationIdOf).filter(Boolean));
+      const seenAnnotationIds = new Set();
+      const importedIds = new Set();
+      const convertedElements = [];
+      let convertedItemCount = 0;
+      for (const item of annotationItems) {
+        const rawAnnotationId = item?.id ?? item?.annotationId ?? item?.sourceAnnotationId;
+        const annotationId = rawAnnotationId == null || rawAnnotationId === '' ? '' : String(rawAnnotationId);
+        if (annotationId && (existingSourceIds.has(annotationId) || seenAnnotationIds.has(annotationId))) continue;
+        if (annotationId) seenAnnotationIds.add(annotationId);
+        let converted = [];
+        try {
+          converted = pdfAnnotationToElements(item, pagesByIndex) || [];
+        } catch {
+          converted = [];
+        }
+        if (!Array.isArray(converted) || converted.length === 0) continue;
+        const fresh = converted.filter((element) => (
+          element
+          && typeof element === 'object'
+          && element.type !== 'pdf-page'
+          && !existingSourceIds.has(sourceAnnotationIdOf(element))
+        ));
+        if (fresh.length === 0) continue;
+        convertedElements.push(...fresh);
+        convertedItemCount += 1;
+        if (annotationId) {
+          importedIds.add(annotationId);
+        } else {
+          for (const element of fresh) {
+            const sourceId = sourceAnnotationIdOf(element);
+            if (sourceId) importedIds.add(sourceId);
+          }
+        }
+      }
+
+      const mergedElements = [...pagesByIndex, ...userElements, ...convertedElements];
+      if (sameElements(existing, mergedElements)) return;
+      const importedCount = importedIds.size > 0 ? importedIds.size : convertedItemCount;
+      // Goes through the normal autosave path, which strips pdf-page
+      // images before persisting (see persistCanvas).
+      applyCanvasSnapshot({
+        ...latest,
+        elements: mergedElements,
+        updatedAt: new Date().toISOString(),
+      });
+      if (importedCount > 0) {
+        setImportedBanner({ canvasId: contextCanvasId, documentPath: contextDocumentPath, count: importedCount });
+        setImportBannerDismissed(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [applyCanvasSnapshot, authStatus, currentCanvasId, currentDocumentPath, isAuthenticated, loadPdfProxyCached, pageImageCacheFor]);
 
   function handleElementsChange(nextElements) {
     const current = currentCanvasRef.current;
@@ -405,6 +687,23 @@ export default function NotesApp() {
       : saveState === 'pending'
         ? 'En attente…'
         : '';
+
+  const showPdfUnavailable = Boolean(
+    currentCanvas?.documentPath
+    && pdfUnavailableFor.unavailable
+    && String(pdfUnavailableFor.canvasId) === String(currentCanvas.id)
+    && pdfUnavailableFor.documentPath === currentCanvas.documentPath,
+  );
+  const importedCountForCurrent = (
+    importedBanner.count > 0
+    && String(importedBanner.canvasId) === String(currentCanvas?.id)
+    && importedBanner.documentPath === currentCanvas?.documentPath
+  ) ? importedBanner.count : 0;
+  const loadPdfPageImageForCurrent = (
+    currentCanvas?.documentPath
+    && pdfPageLoaderState.documentPath === currentCanvas.documentPath
+    && typeof pdfPageLoaderState.loader === 'function'
+  ) ? pdfPageLoaderState.loader : null;
 
   return (
     <div className="notes-app">
@@ -505,6 +804,25 @@ export default function NotesApp() {
                 </a>
               ) : null}
             </div>
+            {importedCountForCurrent > 0 && !importBannerDismissed ? (
+              <p className="notes-notice" role="status">
+                {`${importedCountForCurrent} annotation(s) du PDF importée(s) dans ce canvas`}
+                <button
+                  type="button"
+                  className="notes-notice-dismiss"
+                  aria-label="Fermer"
+                  title="Fermer"
+                  onClick={() => setImportBannerDismissed(true)}
+                >
+                  <FiX aria-hidden="true" />
+                </button>
+              </p>
+            ) : null}
+            {showPdfUnavailable ? (
+              <p className="notes-notice" role="status">
+                Aperçu PDF indisponible — tes éléments de notes restent modifiables.
+              </p>
+            ) : null}
             {notice ? (
               <p className="notes-notice" role="status">{notice}</p>
             ) : null}
@@ -512,6 +830,7 @@ export default function NotesApp() {
               canvas={currentCanvas}
               onChange={handleElementsChange}
               onNotice={showNotice}
+              loadPdfPageImage={loadPdfPageImageForCurrent || undefined}
             />
           </>
         ) : (

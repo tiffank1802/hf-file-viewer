@@ -18,8 +18,21 @@ export const MAX_ZOOM = 3;
 export const MAX_ELEMENTS = 500;
 export const MAX_POINTS_PER_INK = 2000;
 
-export const ELEMENT_TYPES = ['text', 'sticky', 'ink', 'shape', 'image'];
+export const ELEMENT_TYPES = ['text', 'sticky', 'ink', 'shape', 'image', 'pdf-page'];
 export const SHAPE_KINDS = ['rect', 'ellipse', 'arrow'];
+
+/** PDF page backdrop layout: A4-ish pages stacked vertically on the canvas. */
+export const PDF_PAGE_W = 760;
+export const PDF_PAGE_H = Math.round(760 * 842 / 595); // 1075
+export const PDF_PAGE_GAP = 40;
+
+/** Reader annotation colour names -> hex (see ANNOTATION_COLORS consumers). */
+export const ANNOTATION_COLORS = {
+  yellow: '#ffd60a',
+  green: '#34c759',
+  blue: '#0a84ff',
+  pink: '#ff375f',
+};
 
 export const DEFAULT_STICKY_COLOR = '#ffd60a';
 export const DEFAULT_SHAPE_COLOR = '#0a84ff';
@@ -137,6 +150,7 @@ const FACTORY_DEFAULTS = {
   shape: { w: 160, h: 110 },
   ink: { w: 0, h: 0 },
   image: { w: 220, h: 160 },
+  'pdf-page': { w: PDF_PAGE_W, h: PDF_PAGE_H },
 };
 
 /**
@@ -191,6 +205,15 @@ export function createElement(type, point = {}, options = {}) {
     if (options.caption != null) element.caption = String(options.caption);
     if (options.color) element.color = options.color;
   }
+  if (kind === 'pdf-page') {
+    element.pageIndex = Number.isInteger(options.pageIndex) && options.pageIndex >= 0
+      ? options.pageIndex
+      : 0;
+    // Page images are rendered on demand and never persisted (see
+    // stripPdfPageImages); the persisted form always carries src: null.
+    element.src = typeof options.src === 'string' ? options.src : null;
+    element.locked = options.locked != null ? Boolean(options.locked) : true;
+  }
   return element;
 }
 
@@ -232,6 +255,14 @@ export function validateElements(elements) {
     if (element.type === 'shape' && element.shapeKind != null && !SHAPE_KINDS.includes(element.shapeKind)) {
       errors.push(`${label}: unknown shapeKind ${JSON.stringify(element.shapeKind)}`);
     }
+    if (element.type === 'pdf-page') {
+      if (!Number.isInteger(element.pageIndex) || element.pageIndex < 0) {
+        errors.push(`${label}: pageIndex must be an integer >= 0`);
+      }
+      if (element.locked != null && typeof element.locked !== 'boolean') {
+        errors.push(`${label}: locked must be a boolean`);
+      }
+    }
     for (const field of ['text', 'color', 'src', 'caption']) {
       if (element[field] != null && typeof element[field] !== 'string') {
         errors.push(`${label}: ${field} must be a string`);
@@ -268,6 +299,10 @@ export function sanitizeElements(elements) {
     if (typeof element.id !== 'string' || !element.id) continue;
     if (!ELEMENT_TYPES.includes(element.type)) continue;
     if (!isFiniteNumber(element.x) || !isFiniteNumber(element.y)) continue;
+    // A pdf-page without a usable page index can neither render nor be
+    // re-rendered on demand, so the whole element is dropped.
+    if (element.type === 'pdf-page'
+      && (!Number.isInteger(element.pageIndex) || element.pageIndex < 0)) continue;
     const next = { ...element };
     for (const field of ['w', 'h']) {
       if (next[field] != null && (!isFiniteNumber(next[field]) || next[field] < 0)) delete next[field];
@@ -278,6 +313,12 @@ export function sanitizeElements(elements) {
     }
     if (next.type === 'shape' && next.shapeKind != null && !SHAPE_KINDS.includes(next.shapeKind)) {
       next.shapeKind = 'rect';
+    }
+    if (next.type === 'pdf-page') {
+      // src is display-only (rendered on demand): keep a string or null,
+      // drop anything else. locked is coerced so the flag is always a bool.
+      if ('src' in next && next.src !== null && typeof next.src !== 'string') delete next.src;
+      next.locked = Boolean(next.locked);
     }
     if (next.type === 'ink') {
       const points = (Array.isArray(next.points) ? next.points : [])
@@ -295,6 +336,424 @@ export function sanitizeElements(elements) {
 }
 
 /**
+ * PDF page backdrops and annotation fusion (pure helpers).
+ *
+ * A pdf-page element is a locked, non-interactive backdrop stacked
+ * vertically at x=0. Its image is rendered on demand by the workspace
+ * and must never be persisted: the backend caps a canvas at 500
+ * elements / 512000 serialized runes, so stripPdfPageImages is applied
+ * before every save (and inside serializeCanvas as a safety net).
+ *
+ * Normalized `rel` coordinates are relative to the containing page,
+ * in [0, 1] on both axes. Annotation pageView coordinates are mapped
+ * with the shared-spec formula (coord - origin) / size, treating the
+ * pageView plane as top-left-origin; rotation/flip handling stays with
+ * the reader's viewport conversion and is out of scope here.
+ */
+
+function clamp01(value) {
+  return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
+}
+
+/** Layout position for a page index, used when no page element is supplied. */
+function fallbackPageElement(pageIndex) {
+  return {
+    id: `pdf-page-${pageIndex}`,
+    type: 'pdf-page',
+    pageIndex,
+    x: 0,
+    y: pageIndex * (PDF_PAGE_H + PDF_PAGE_GAP),
+    w: PDF_PAGE_W,
+    h: PDF_PAGE_H,
+    z: 0,
+    locked: true,
+    src: null,
+  };
+}
+
+/**
+ * Stacked pdf-page backdrops for `pageCount` pages (clamped to
+ * 0..500, matching the backend element cap). Non-finite counts give [].
+ */
+export function layoutPdfPages(pageCount) {
+  const count = Number.isFinite(pageCount)
+    ? Math.min(MAX_ELEMENTS, Math.max(0, Math.trunc(pageCount)))
+    : 0;
+  return Array.from({ length: count }, (_, index) => fallbackPageElement(index));
+}
+
+/**
+ * Copy of the elements with every pdf-page image removed (src: null).
+ * Non-pdf-page elements pass through untouched; the input is not mutated.
+ */
+export function stripPdfPageImages(elements) {
+  if (!Array.isArray(elements)) return [];
+  return elements.map((element) => (
+    element && typeof element === 'object' && element.type === 'pdf-page'
+      ? { ...element, src: null }
+      : element
+  ));
+}
+
+function isUsablePageElement(element) {
+  return Boolean(element && typeof element === 'object'
+    && isFiniteNumber(element.x) && isFiniteNumber(element.y)
+    && isFiniteNumber(element.w) && element.w > 0
+    && isFiniteNumber(element.h) && element.h > 0);
+}
+
+/**
+ * The pdf-page element containing a canvas point, or null. Pages never
+ * overlap in a valid layout; if bad data makes them overlap, the page
+ * with the highest pageIndex wins. The right/bottom edges are excluded,
+ * so the gap between pages hit-tests to no page.
+ */
+export function pageAtPoint(elements, point) {
+  if (!Array.isArray(elements)) return null;
+  const px = point?.x ?? point?.sx;
+  const py = point?.y ?? point?.sy;
+  if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+  let best = null;
+  for (const element of elements) {
+    if (!element || element.type !== 'pdf-page' || !isUsablePageElement(element)) continue;
+    if (px < element.x || px >= element.x + element.w
+      || py < element.y || py >= element.y + element.h) continue;
+    const index = Number.isInteger(element.pageIndex) ? element.pageIndex : 0;
+    if (!best || index > (Number.isInteger(best.pageIndex) ? best.pageIndex : 0)) best = element;
+  }
+  return best;
+}
+
+/** Normalized point within a page element, clamped to [0, 1] on both axes. */
+export function pageRelForPoint(pageEl, point) {
+  if (!isUsablePageElement(pageEl)) return { x: 0, y: 0 };
+  const px = point?.x ?? point?.sx;
+  const py = point?.y ?? point?.sy;
+  return {
+    x: clamp01((finiteOr(px, pageEl.x) - pageEl.x) / pageEl.w),
+    y: clamp01((finiteOr(py, pageEl.y) - pageEl.y) / pageEl.h),
+  };
+}
+
+/** Normalized rect within a page element, clamped to the page bounds. */
+export function pageRelRect(pageEl, rectCanvas) {
+  if (!isUsablePageElement(pageEl) || !rectCanvas || typeof rectCanvas !== 'object') {
+    return { x: 0, y: 0, w: 0, h: 0 };
+  }
+  const x1 = clamp01((finiteOr(rectCanvas.x, pageEl.x) - pageEl.x) / pageEl.w);
+  const y1 = clamp01((finiteOr(rectCanvas.y, pageEl.y) - pageEl.y) / pageEl.h);
+  const x2 = clamp01((finiteOr(rectCanvas.x, pageEl.x) + finiteOr(rectCanvas.w, 0) - pageEl.x) / pageEl.w);
+  const y2 = clamp01((finiteOr(rectCanvas.y, pageEl.y) + finiteOr(rectCanvas.h, 0) - pageEl.y) / pageEl.h);
+  return { x: x1, y: y1, w: Math.max(0, x2 - x1), h: Math.max(0, y2 - y1) };
+}
+
+/**
+ * Resolve the page element for a 0-based page index from a Map, an
+ * array indexed by pageIndex, or a plain object keyed by pageIndex.
+ * Missing/invalid entries fall back to the layout position, so the
+ * conversion stays usable before the parent has built the layout.
+ */
+function resolvePageElement(pagesByIndex, pageIndex) {
+  let candidate = null;
+  if (pagesByIndex instanceof Map) {
+    candidate = pagesByIndex.get(pageIndex) ?? pagesByIndex.get(String(pageIndex)) ?? null;
+  } else if (Array.isArray(pagesByIndex)) {
+    const direct = pagesByIndex[pageIndex];
+    candidate = direct && (direct.pageIndex == null || direct.pageIndex === pageIndex)
+      ? direct
+      : (pagesByIndex.find((el) => el?.pageIndex === pageIndex) ?? null);
+  } else if (pagesByIndex && typeof pagesByIndex === 'object') {
+    candidate = pagesByIndex[pageIndex] ?? pagesByIndex[String(pageIndex)] ?? null;
+  }
+  return isUsablePageElement(candidate) ? candidate : fallbackPageElement(pageIndex);
+}
+
+/** Reader annotation pages are 1-based; canvas page indexes are 0-based. */
+function pageIndexFromOneBased(value) {
+  const page = Number(value);
+  return Number.isInteger(page) && page >= 1 ? page - 1 : null;
+}
+
+function annotationColorHex(color) {
+  if (typeof color === 'string' && ANNOTATION_COLORS[color]) return ANNOTATION_COLORS[color];
+  if (typeof color === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(color)) return color;
+  return ANNOTATION_COLORS.yellow;
+}
+
+function readPdfPoint(raw) {
+  if (Array.isArray(raw) && raw.length >= 2 && Number.isFinite(raw[0]) && Number.isFinite(raw[1])) {
+    return { x: raw[0], y: raw[1] };
+  }
+  if (raw && typeof raw === 'object' && Number.isFinite(raw.x) && Number.isFinite(raw.y)) {
+    return { x: raw.x, y: raw.y };
+  }
+  return null;
+}
+
+/** pageView [x0, y0, x1, y1] -> normalized bounds, or null when degenerate. */
+function pageViewBounds(pageView) {
+  if (!Array.isArray(pageView) || pageView.length !== 4 || !pageView.every(Number.isFinite)) return null;
+  const x0 = Math.min(pageView[0], pageView[2]);
+  const x1 = Math.max(pageView[0], pageView[2]);
+  const y0 = Math.min(pageView[1], pageView[3]);
+  const y1 = Math.max(pageView[1], pageView[3]);
+  if (x1 <= x0 || y1 <= y0) return null;
+  return { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0 };
+}
+
+/**
+ * Bbox in PDF user-space coords -> page-normalized rel rect, clamped.
+ * PDF user space is bottom-origin (Y up, see viewport.convertToPdfPoint
+ * in selectionAnchor.js), while canvas rel coords are top-origin: flip Y
+ * so imported highlights land on the same visual spot as in the reader.
+ */
+function normalizePageViewBbox(box, view) {
+  const x1 = clamp01((box.minX - view.x0) / view.w);
+  const x2 = clamp01((box.maxX - view.x0) / view.w);
+  const yTop = clamp01((view.y1 - box.maxY) / view.h);
+  const yBottom = clamp01((view.y1 - box.minY) / view.h);
+  return { x: x1, y: yTop, w: Math.max(0, x2 - x1), h: Math.max(0, yBottom - yTop) };
+}
+
+/**
+ * Convert one reader annotation into movable canvas elements.
+ *
+ * Accepted input shapes (all defensive; anything unusable yields []):
+ * - server/pending items: {id, color, body, status, anchor: {...}}
+ * - DocumentWorkspace highlights: {annotationId, color, segments,
+ *   geometry, rects, page} (anchor fields lifted to the top level)
+ * Sources, in precedence order so a highlight never renders twice:
+ * anchor.segments quads, then anchor.geometry, then anchor.rects.
+ * Element ids are deterministic: `${sourceAnnotationId}#${seq}` in
+ * conversion order, with the body-note sticky named `${id}-note`.
+ * Imported elements carry sourceAnnotationId, pdfPageIndex, a
+ * normalized rel (rect for shapes/ink, point for the note sticky) and
+ * status ('active' | 'needs-review', dimmed by the renderer).
+ */
+export function pdfAnnotationToElements(annotation, pagesByIndex) {
+  if (!annotation || typeof annotation !== 'object' || Array.isArray(annotation)) return [];
+  const rawId = annotation.id ?? annotation.annotationId ?? annotation.sourceAnnotationId;
+  if (rawId == null || String(rawId) === '') return [];
+  const sourceAnnotationId = String(rawId);
+
+  const anchor = annotation.anchor && typeof annotation.anchor === 'object' && !Array.isArray(annotation.anchor)
+    ? annotation.anchor
+    : {};
+  const segments = Array.isArray(anchor.segments) ? anchor.segments
+    : (Array.isArray(annotation.segments) ? annotation.segments : []);
+  const geometry = anchor.geometry && typeof anchor.geometry === 'object' ? anchor.geometry
+    : (annotation.geometry && typeof annotation.geometry === 'object' ? annotation.geometry : null);
+  const rects = Array.isArray(anchor.rects) ? anchor.rects
+    : (Array.isArray(annotation.rects) ? annotation.rects : []);
+
+  const color = annotationColorHex(annotation.color);
+  const status = annotation.status === 'needs-review' ? 'needs-review' : 'active';
+  const bodyText = typeof annotation.body === 'string' ? annotation.body.trim() : '';
+
+  const elements = [];
+  let seq = 0;
+  let noteAnchor = null; // {page, pageIndex, bbox, fromGeometry, fallbackSpot}
+
+  const fallbackPageIndex = () => {
+    const fromPage = pageIndexFromOneBased(annotation.page ?? anchor.page);
+    if (fromPage != null) return fromPage;
+    return Number.isInteger(annotation.pdfPageIndex) && annotation.pdfPageIndex >= 0
+      ? annotation.pdfPageIndex
+      : null;
+  };
+
+  function pushShape(page, pageIndex, rel) {
+    if (!(rel.w > 0 && rel.h > 0)) return null;
+    const element = {
+      id: `${sourceAnnotationId}#${seq}`,
+      type: 'shape',
+      shapeKind: 'rect',
+      x: page.x + rel.x * page.w,
+      y: page.y + rel.y * page.h,
+      w: rel.w * page.w,
+      h: rel.h * page.h,
+      z: 1,
+      locked: false,
+      color,
+      fillOpacity: 0.35,
+      sourceAnnotationId,
+      pdfPageIndex: pageIndex,
+      rel: { ...rel },
+      status,
+    };
+    seq += 1;
+    elements.push(element);
+    if (!noteAnchor) {
+      noteAnchor = {
+        page,
+        pageIndex,
+        bbox: { x: element.x, y: element.y, w: element.w, h: element.h },
+        fromGeometry: false,
+        fallbackSpot: false,
+      };
+    }
+    return element;
+  }
+
+  // 1. Text-selection segments: one highlight rect per quad.
+  for (const segment of segments) {
+    if (!segment || typeof segment !== 'object') continue;
+    const view = pageViewBounds(segment.pageView);
+    if (!view) continue;
+    const pageIndex = pageIndexFromOneBased(segment.page) ?? fallbackPageIndex();
+    if (pageIndex == null) continue;
+    const page = resolvePageElement(pagesByIndex, pageIndex);
+    const quads = Array.isArray(segment.quads) ? segment.quads : [];
+    for (const quad of quads) {
+      if (!Array.isArray(quad) || quad.length < 8 || !quad.slice(0, 8).every(Number.isFinite)) continue;
+      const xs = [quad[0], quad[2], quad[4], quad[6]];
+      const ys = [quad[1], quad[3], quad[5], quad[7]];
+      const rel = normalizePageViewBbox(
+        { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) },
+        view,
+      );
+      pushShape(page, pageIndex, rel);
+    }
+  }
+
+  // 2. Freehand/geometry annotations: rect bbox or ink polyline.
+  if (geometry && elements.length === 0) {
+    const view = pageViewBounds(geometry.pageView);
+    const points = (Array.isArray(geometry.points) ? geometry.points : [])
+      .map(readPdfPoint)
+      .filter(Boolean)
+      .slice(0, MAX_POINTS_PER_INK);
+    const pageIndex = pageIndexFromOneBased(geometry.page ?? annotation.page ?? anchor.page)
+      ?? fallbackPageIndex();
+    if (view && pageIndex != null && points.length > 0) {
+      const page = resolvePageElement(pagesByIndex, pageIndex);
+      if (geometry.shape === 'ink') {
+        if (points.length >= 2) {
+          const canvasPoints = points.map((point) => ({
+            x: page.x + clamp01((point.x - view.x0) / view.w) * page.w,
+            // PDF user space Y-up -> canvas top-origin flip (see above).
+            y: page.y + (1 - clamp01((point.y - view.y0) / view.h)) * page.h,
+          }));
+          const box = inkBoundingBox(canvasPoints);
+          const element = {
+            id: `${sourceAnnotationId}#${seq}`,
+            type: 'ink',
+            x: box.x,
+            y: box.y,
+            w: box.w,
+            h: box.h,
+            z: 1,
+            locked: false,
+            points: canvasPoints,
+            color,
+            sourceAnnotationId,
+            pdfPageIndex: pageIndex,
+            rel: pageRelRect(page, box),
+            status,
+          };
+          seq += 1;
+          elements.push(element);
+          noteAnchor = { page, pageIndex, bbox: box, fromGeometry: true, fallbackSpot: false };
+        }
+      } else {
+        const xs = points.map((point) => point.x);
+        const ys = points.map((point) => point.y);
+        const rel = normalizePageViewBbox(
+          { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) },
+          view,
+        );
+        const element = pushShape(page, pageIndex, rel);
+        if (element) {
+          noteAnchor = {
+            page,
+            pageIndex,
+            bbox: { x: element.x, y: element.y, w: element.w, h: element.h },
+            fromGeometry: true,
+            fallbackSpot: false,
+          };
+        }
+      }
+    }
+  }
+
+  // 3. Legacy structured rects: already normalized 0..1 within the page.
+  if (elements.length === 0 && rects.length > 0) {
+    const pageIndex = fallbackPageIndex();
+    if (pageIndex != null) {
+      const page = resolvePageElement(pagesByIndex, pageIndex);
+      for (const rect of rects) {
+        if (!rect || typeof rect !== 'object') continue;
+        const rx = Number(rect.x);
+        const ry = Number(rect.y);
+        const rw = Number(rect.w);
+        const rh = Number(rect.h);
+        if (![rx, ry, rw, rh].every(Number.isFinite)) continue;
+        const x = clamp01(rx);
+        const y = clamp01(ry);
+        const rel = {
+          x,
+          y,
+          w: Math.max(0, clamp01(rx + rw) - x),
+          h: Math.max(0, clamp01(ry + rh) - y),
+        };
+        pushShape(page, pageIndex, rel);
+      }
+    }
+  }
+
+  // Body note: a sticky beside the first converted bbox. Near the right
+  // page edge it is clamped back inside the page (except after geometry,
+  // whose placement follows the shared spec literally). Without any
+  // bbox a lone note lands at the page top-left corner.
+  if (bodyText) {
+    let target = noteAnchor;
+    if (!target) {
+      const pageIndex = fallbackPageIndex();
+      if (pageIndex != null) {
+        const page = resolvePageElement(pagesByIndex, pageIndex);
+        target = {
+          page,
+          pageIndex,
+          bbox: { x: page.x + 16, y: page.y + 16, w: 0, h: 0 },
+          fromGeometry: false,
+          fallbackSpot: true,
+        };
+      }
+    }
+    if (target) {
+      const { page, pageIndex, bbox } = target;
+      let stickyX = bbox.x + bbox.w + 16;
+      if (!target.fromGeometry && !target.fallbackSpot) {
+        stickyX = Math.max(page.x, Math.min(stickyX, page.x + page.w - 190));
+      }
+      if (target.fallbackSpot) stickyX = bbox.x;
+      const stickyY = bbox.y;
+      elements.push({
+        id: `${sourceAnnotationId}-note`,
+        type: 'sticky',
+        x: stickyX,
+        y: stickyY,
+        w: 180,
+        h: 180,
+        z: 1,
+        locked: false,
+        color,
+        text: bodyText,
+        sourceAnnotationId,
+        pdfPageIndex: pageIndex,
+        rel: {
+          x: clamp01((stickyX - page.x) / page.w),
+          y: clamp01((stickyY - page.y) / page.h),
+        },
+        status,
+      });
+    }
+  }
+
+  return elements;
+}
+
+/**
  * Minimal serializable payload for PUT /api/canvases/:id:
  * keeps the title and a deep copy of the elements only.
  */
@@ -302,7 +761,8 @@ export function serializeCanvas(canvas) {
   const source = canvas && typeof canvas === 'object' ? canvas : {};
   return {
     title: typeof source.title === 'string' ? source.title : '',
-    elements: (Array.isArray(source.elements) ? source.elements : []).map((element) => (
+    // pdf-page images are display-only: never serialize a dataURL.
+    elements: stripPdfPageImages(Array.isArray(source.elements) ? source.elements : []).map((element) => (
       element && typeof element === 'object' ? JSON.parse(JSON.stringify(element)) : element
     )),
   };

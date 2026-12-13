@@ -247,7 +247,12 @@ async function handleDelete(request, ctx, id) {
  * (text, colour, style, ...) pass through untouched.
  */
 function validateElements(elements) {
-  if (!Array.isArray(elements) || elements.length > MAX_ELEMENTS) {
+  // pdf-page backdrops (<=500, layout-clamped client-side) don't count
+  // toward the user-element cap; they carry no user content payload.
+  const userElements = Array.isArray(elements)
+    ? elements.filter((el) => el?.type !== 'pdf-page').length
+    : 0;
+  if (!Array.isArray(elements) || elements.length > MAX_ELEMENTS + 500 || userElements > MAX_ELEMENTS) {
     throw httpError(400, INVALID_CANVAS_MESSAGE);
   }
   for (const element of elements) {

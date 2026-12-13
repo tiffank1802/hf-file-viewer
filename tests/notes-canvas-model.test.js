@@ -7,14 +7,24 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  ANNOTATION_COLORS,
   ELEMENT_TYPES,
+  PDF_PAGE_GAP,
+  PDF_PAGE_H,
+  PDF_PAGE_W,
   canvasToScreen,
   clampZoom,
   createElement,
+  layoutPdfPages,
   nextZ,
+  pageAtPoint,
+  pageRelForPoint,
+  pageRelRect,
+  pdfAnnotationToElements,
   sanitizeElements,
   screenToCanvas,
   serializeCanvas,
+  stripPdfPageImages,
   validateElements,
 } from '../src/notes/canvasModel.js';
 
@@ -199,4 +209,310 @@ test('sanitizeElements drops poisoned entries and strips invalid fields', () => 
   assert.deepEqual(clean[1].points, [{ x: 1, y: 2 }, { x: 4, y: 5 }]);
   assert.equal(clean[2].shapeKind, 'rect');
   assert.deepEqual(sanitizeElements('nope'), []);
+});
+
+function closeTo(actual, expected, tolerance = 1e-9) {
+  assert.ok(Math.abs(actual - expected) < tolerance, `${actual} should be close to ${expected}`);
+}
+
+test('PDF page constants and annotation colour map follow the shared spec', () => {
+  assert.equal(PDF_PAGE_W, 760);
+  assert.equal(PDF_PAGE_H, 1075);
+  assert.equal(PDF_PAGE_H, Math.round(760 * 842 / 595));
+  assert.equal(PDF_PAGE_GAP, 40);
+  assert.deepEqual(ANNOTATION_COLORS, {
+    yellow: '#ffd60a',
+    green: '#34c759',
+    blue: '#0a84ff',
+    pink: '#ff375f',
+  });
+  assert.ok(ELEMENT_TYPES.includes('pdf-page'));
+});
+
+test('layoutPdfPages stacks pages with the gap and clamps the count', () => {
+  const pages = layoutPdfPages(3);
+  assert.equal(pages.length, 3);
+  assert.deepEqual(pages[0], {
+    id: 'pdf-page-0', type: 'pdf-page', pageIndex: 0,
+    x: 0, y: 0, w: 760, h: PDF_PAGE_H, z: 0, locked: true, src: null,
+  });
+  assert.equal(pages[1].id, 'pdf-page-1');
+  assert.equal(pages[1].pageIndex, 1);
+  assert.equal(pages[1].y, PDF_PAGE_H + PDF_PAGE_GAP);
+  assert.equal(pages[2].y, 2 * (PDF_PAGE_H + PDF_PAGE_GAP));
+  assert.equal(layoutPdfPages(600).length, 500, 'clamped to the 500 element cap');
+  assert.deepEqual(layoutPdfPages(-3), []);
+  assert.deepEqual(layoutPdfPages(Number.NaN), []);
+  assert.equal(layoutPdfPages(2.9).length, 2);
+  assert.deepEqual(layoutPdfPages(0), []);
+});
+
+test('pageAtPoint hits pages, misses the gap and the outside', () => {
+  const pages = layoutPdfPages(3);
+  assert.equal(pageAtPoint(pages, { x: 0, y: 0 }).pageIndex, 0);
+  assert.equal(pageAtPoint(pages, { x: 380, y: PDF_PAGE_H + PDF_PAGE_GAP + 10 }).pageIndex, 1);
+  assert.equal(pageAtPoint(pages, { x: 10, y: PDF_PAGE_H + 20 }), null, 'the gap is no page');
+  assert.equal(pageAtPoint(pages, { x: PDF_PAGE_W + 1, y: 10 }), null);
+  assert.equal(pageAtPoint(pages, { x: -1, y: 10 }), null);
+  assert.equal(pageAtPoint(null, { x: 0, y: 0 }), null);
+  assert.equal(pageAtPoint(pages, { x: Number.NaN, y: 0 }), null);
+  assert.equal(pageAtPoint(pages, null), null);
+});
+
+test('pageRelForPoint and pageRelRect normalize and clamp', () => {
+  const pages = layoutPdfPages(2);
+  const page = pages[1];
+  const y1 = page.y;
+  assert.deepEqual(
+    pageRelForPoint(page, { x: PDF_PAGE_W / 2, y: y1 + PDF_PAGE_H / 2 }),
+    { x: 0.5, y: 0.5 },
+  );
+  assert.deepEqual(pageRelForPoint(page, { x: 99999, y: y1 - 50 }), { x: 1, y: 0 });
+  assert.deepEqual(pageRelForPoint(null, { x: 1, y: 1 }), { x: 0, y: 0 });
+
+  const rel = pageRelRect(pages[0], { x: 190, y: PDF_PAGE_H / 4, w: 380, h: PDF_PAGE_H / 2 });
+  assert.deepEqual(rel, { x: 0.25, y: 0.25, w: 0.5, h: 0.5 });
+  const clamped = pageRelRect(pages[0], { x: -100, y: -100, w: 200, h: 200 });
+  assert.equal(clamped.x, 0);
+  assert.equal(clamped.y, 0);
+  closeTo(clamped.w, 100 / PDF_PAGE_W);
+  assert.deepEqual(pageRelRect(null, { x: 0, y: 0, w: 10, h: 10 }), { x: 0, y: 0, w: 0, h: 0 });
+});
+
+test('pdfAnnotationToElements converts segment quads to highlight shapes', () => {
+  const pages = layoutPdfPages(2);
+  const [shape] = pdfAnnotationToElements({
+    id: 'ann1',
+    color: 'blue',
+    status: 'needs-review',
+    body: '',
+    anchor: {
+      page: 1,
+      segments: [{
+        page: 1,
+        pageView: [0, 0, 612, 792],
+        quads: [[61.2, 79.2, 306, 79.2, 306, 118.8, 61.2, 118.8]],
+      }],
+    },
+  }, pages);
+  assert.equal(shape.id, 'ann1#0');
+  assert.equal(shape.type, 'shape');
+  assert.equal(shape.shapeKind, 'rect');
+  assert.equal(shape.color, '#0a84ff');
+  assert.equal(shape.fillOpacity, 0.35);
+  assert.equal(shape.z, 1);
+  assert.equal(shape.locked, false);
+  assert.equal(shape.sourceAnnotationId, 'ann1');
+  assert.equal(shape.pdfPageIndex, 0);
+  assert.equal(shape.status, 'needs-review');
+  closeTo(shape.rel.x, 0.1);
+  // Stored quads are PDF user space (Y up): y 79.2..118.8 of 792 is near
+  // the printed bottom, i.e. rel.y 0.85 in top-origin canvas coords.
+  closeTo(shape.rel.y, 0.85);
+  closeTo(shape.rel.w, 0.4);
+  closeTo(shape.rel.h, 0.05);
+  closeTo(shape.x, 0.1 * PDF_PAGE_W);
+  closeTo(shape.y, 0.85 * PDF_PAGE_H);
+  closeTo(shape.w, 0.4 * PDF_PAGE_W);
+  closeTo(shape.h, 0.05 * PDF_PAGE_H);
+});
+
+test('pdfAnnotationToElements spans segment pages and honours a Map of pages', () => {
+  const pages = layoutPdfPages(2);
+  const elements = pdfAnnotationToElements({
+    annotationId: 'multi',
+    color: 'pink',
+    anchor: {
+      segments: [
+        { page: 1, pageView: [0, 0, 100, 100], quads: [[0, 0, 50, 0, 50, 50, 0, 50]] },
+        { page: 2, pageView: [0, 0, 100, 100], quads: [[50, 50, 100, 50, 100, 100, 50, 100]] },
+      ],
+    },
+  }, pages);
+  assert.equal(elements.length, 2);
+  assert.deepEqual(elements.map((el) => el.id), ['multi#0', 'multi#1']);
+  assert.deepEqual(elements.map((el) => el.pdfPageIndex), [0, 1]);
+  assert.deepEqual(elements.map((el) => el.color), ['#ff375f', '#ff375f']);
+  assert.equal(elements[1].x, pages[1].x + 0.5 * PDF_PAGE_W);
+  // User-space quad y 50..100 (top of printed page) -> rel.y 0 after flip.
+  assert.equal(elements[1].y, pages[1].y);
+
+  // A Map keyed by pageIndex with a custom offset wins over the layout.
+  const custom = {
+    id: 'pdf-page-0', type: 'pdf-page', pageIndex: 0,
+    x: 1000, y: 2000, w: PDF_PAGE_W, h: PDF_PAGE_H, z: 0, locked: true, src: null,
+  };
+  const [mapped] = pdfAnnotationToElements({
+    id: 'mapped',
+    anchor: { segments: [{ page: 1, pageView: [0, 0, 100, 100], quads: [[25, 25, 75, 25, 75, 75, 25, 75]] }] },
+  }, new Map([[0, custom]]));
+  assert.equal(mapped.x, 1000 + 0.25 * PDF_PAGE_W);
+  assert.equal(mapped.y, 2000 + 0.25 * PDF_PAGE_H);
+});
+
+test('pdfAnnotationToElements converts a geometry rect and its body note', () => {
+  const pages = layoutPdfPages(2);
+  const elements = pdfAnnotationToElements({
+    id: 'g1',
+    color: 'green',
+    body: 'Zone à vérifier',
+    anchor: {
+      page: 2,
+      geometry: { shape: 'rect', pageView: [0, 0, 612, 792], points: [[61.2, 79.2], [306, 237.6]] },
+    },
+  }, pages);
+  assert.equal(elements.length, 2);
+  const [shape, sticky] = elements;
+  assert.equal(shape.type, 'shape');
+  assert.equal(shape.pdfPageIndex, 1);
+  assert.equal(shape.color, '#34c759');
+  assert.equal(shape.status, 'active');
+  closeTo(shape.rel.x, 0.1);
+  // User-space y 79.2..237.6 of 792 -> flipped rel.y = (792-237.6)/792.
+  closeTo(shape.rel.y, 0.7);
+  closeTo(shape.rel.w, 0.4);
+  closeTo(shape.rel.h, 0.2);
+  assert.equal(sticky.id, 'g1-note');
+  assert.equal(sticky.type, 'sticky');
+  assert.equal(sticky.text, 'Zone à vérifier');
+  assert.equal(sticky.sourceAnnotationId, 'g1');
+  assert.equal(sticky.pdfPageIndex, 1);
+  closeTo(sticky.x, shape.x + shape.w + 16);
+  closeTo(sticky.y, shape.y);
+  closeTo(sticky.rel.x, (sticky.x - pages[1].x) / PDF_PAGE_W);
+});
+
+test('pdfAnnotationToElements offsets geometry ink points onto the page', () => {
+  const pages = layoutPdfPages(1);
+  const [ink] = pdfAnnotationToElements({
+    id: 'ink1',
+    color: 'yellow',
+    anchor: {
+      page: 1,
+      geometry: { shape: 'ink', pageView: [0, 0, 100, 200], points: [[10, 20], [50, 60], [90, 20]] },
+    },
+  }, pages);
+  assert.equal(ink.type, 'ink');
+  assert.equal(ink.id, 'ink1#0');
+  assert.equal(ink.color, '#ffd60a');
+  // Y flipped (PDF user space -> canvas top-origin): y=20 -> 0.9*H, y=60 -> 0.7*H.
+  assert.deepEqual(ink.points, [
+    { x: 76, y: 967.5 },
+    { x: 380, y: 752.5 },
+    { x: 684, y: 967.5 },
+  ]);
+  assert.deepEqual(
+    { x: ink.x, y: ink.y, w: ink.w, h: ink.h },
+    { x: 76, y: 752.5, w: 608, h: 215 },
+  );
+  closeTo(ink.rel.x, 0.1);
+  // Ink bbox top in canvas coords is 752.5 (user-space y=60 flipped).
+  closeTo(ink.rel.y, 0.7);
+  closeTo(ink.rel.w, 0.8);
+  closeTo(ink.rel.h, 0.2);
+  assert.equal(ink.pdfPageIndex, 0);
+});
+
+test('pdfAnnotationToElements converts legacy rects with the default colour', () => {
+  const pages = layoutPdfPages(1);
+  const [shape] = pdfAnnotationToElements({
+    id: 'r1',
+    color: 'inconnue',
+    anchor: { page: 1, rects: [{ x: 0.25, y: 0.5, w: 0.5, h: 0.25 }] },
+  }, pages);
+  assert.equal(shape.color, '#ffd60a', 'unknown colour names fall back to yellow');
+  assert.deepEqual(shape.rel, { x: 0.25, y: 0.5, w: 0.5, h: 0.25 });
+  assert.equal(shape.x, 190);
+  assert.equal(shape.y, PDF_PAGE_H * 0.5);
+  assert.equal(shape.w, 380);
+  assert.equal(shape.h, PDF_PAGE_H * 0.25);
+});
+
+test('pdfAnnotationToElements clamps a segment body sticky inside the page', () => {
+  const pages = layoutPdfPages(1);
+  const elements = pdfAnnotationToElements({
+    id: 'b1',
+    color: 'pink',
+    body: 'Remarque',
+    anchor: {
+      segments: [{
+        page: 1,
+        pageView: [0, 0, 612, 792],
+        quads: [[306, 79.2, 612, 79.2, 612, 118.8, 306, 118.8]],
+      }],
+    },
+  }, pages);
+  assert.equal(elements.length, 2);
+  const sticky = elements[1];
+  assert.equal(sticky.id, 'b1-note');
+  assert.equal(sticky.type, 'sticky');
+  assert.equal(sticky.text, 'Remarque');
+  assert.equal(sticky.x, PDF_PAGE_W - 190, 'clamped inside the page width');
+  closeTo(sticky.y, 0.85 * PDF_PAGE_H);
+});
+
+test('pdfAnnotationToElements returns [] for bad annotations', () => {
+  const pages = layoutPdfPages(1);
+  assert.deepEqual(pdfAnnotationToElements(null, pages), []);
+  assert.deepEqual(pdfAnnotationToElements(undefined, pages), []);
+  assert.deepEqual(pdfAnnotationToElements({}, pages), []);
+  assert.deepEqual(pdfAnnotationToElements({ id: 'x' }, pages), []);
+  assert.deepEqual(pdfAnnotationToElements({ id: 'x', anchor: { segments: 'bad' } }, pages), []);
+  assert.deepEqual(pdfAnnotationToElements({
+    anchor: { segments: [{ page: 1, pageView: [0, 0, 100, 100], quads: [[0, 0, 10, 0, 10, 10, 0, 10]] }] },
+  }, pages), [], 'no id, no elements');
+  assert.deepEqual(pdfAnnotationToElements({
+    id: 'x',
+    anchor: { segments: [{ page: 1, pageView: [0, 0, 0, 100], quads: [[0, 0, 10, 0, 10, 10, 0, 10]] }] },
+  }, pages), [], 'degenerate pageView');
+  assert.deepEqual(pdfAnnotationToElements({
+    id: 'x',
+    anchor: { page: 1, geometry: { shape: 'rect', pageView: [0, 0, 100, 100], points: [[10, 10]] } },
+  }, pages), [], 'a single geometry point is not a rect');
+});
+
+test('stripPdfPageImages nulls only pdf-page src and does not mutate', () => {
+  const page = { ...layoutPdfPages(1)[0], src: 'data:image/jpeg;base64,xxx' };
+  const image = { id: 'img', type: 'image', x: 0, y: 0, w: 10, h: 10, z: 1, src: 'data:image/png;base64,yyy' };
+  const text = { id: 't', type: 'text', x: 0, y: 0, w: 10, h: 10, z: 2, text: 'salut' };
+  const stripped = stripPdfPageImages([page, image, text]);
+  assert.equal(stripped[0].src, null);
+  assert.notEqual(stripped[0], page);
+  assert.equal(page.src, 'data:image/jpeg;base64,xxx', 'input untouched');
+  assert.equal(stripped[1], image, 'non-pdf elements pass through');
+  assert.equal(stripped[2], text);
+  assert.deepEqual(stripPdfPageImages('nope'), []);
+});
+
+test('sanitizeElements keeps valid pdf-pages and drops bad pageIndex', () => {
+  const clean = sanitizeElements([
+    { ...layoutPdfPages(1)[0] },
+    { id: 'pdf-page-1', type: 'pdf-page', pageIndex: 1, x: 0, y: 1115, w: 760, h: 1075, z: 0, src: 'data:image/jpeg;base64,a', locked: 'oui' },
+    { id: 'bad-neg', type: 'pdf-page', pageIndex: -1, x: 0, y: 0, w: 760, h: 1075 },
+    { id: 'bad-float', type: 'pdf-page', pageIndex: 1.5, x: 0, y: 0, w: 760, h: 1075 },
+    { id: 'bad-type', type: 'pdf-page', pageIndex: '0', x: 0, y: 0, w: 760, h: 1075 },
+    { id: 'bad-src', type: 'pdf-page', pageIndex: 2, x: 0, y: 2230, w: 760, h: 1075, src: 42 },
+  ]);
+  assert.deepEqual(clean.map((el) => el.id), ['pdf-page-0', 'pdf-page-1', 'bad-src']);
+  assert.equal(clean[0].locked, true);
+  assert.equal(clean[0].src, null);
+  assert.equal(clean[1].src, 'data:image/jpeg;base64,a', 'string src is kept');
+  assert.equal(clean[1].locked, true, 'locked is coerced to boolean');
+  assert.equal('src' in clean[2], false, 'non-string src is deleted');
+  assert.equal(clean[2].locked, false, 'missing locked coerces to false');
+});
+
+test('validateElements accepts pdf-page layouts and rejects bad pageIndex', () => {
+  assert.deepEqual(validateElements(layoutPdfPages(2)), { ok: true, errors: [] });
+  const bad = [{ id: 'p', type: 'pdf-page', pageIndex: -1, x: 0, y: 0, w: 760, h: 1075, z: 0, src: null, locked: true }];
+  const result = validateElements(bad);
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some((error) => error.includes('pageIndex')));
+});
+
+test('serializeCanvas never persists pdf-page images', () => {
+  const page = { ...layoutPdfPages(1)[0], src: 'data:image/jpeg;base64,xxx' };
+  const serialized = serializeCanvas({ title: 'T', elements: [page] });
+  assert.equal(serialized.elements[0].src, null);
+  assert.equal(page.src, 'data:image/jpeg;base64,xxx', 'source element untouched');
 });
