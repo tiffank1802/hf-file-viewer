@@ -231,7 +231,7 @@ jobs:
       # (HTTP 429 seen 2026-12-13). Cache the Gradle user home between runs
       # and retry the build below so a transient 429 cannot fail the job.
       - name: Cache Gradle dependencies
-        uses: actions/cache@v7
+        uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches

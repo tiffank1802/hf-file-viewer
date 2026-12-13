@@ -386,7 +386,8 @@ try {
   const folderActions = native.getByRole('dialog', { name: 'Actions du dossier' });
   await control(folderActions, 'Colonnes').click();
   assert.equal(await control(native, 'Affichage : Colonnes').getAttribute('aria-pressed'), 'true');
-  await native.getByRole('button', { name: 'Rechercher les mises à jour' }).click();
+  await native.getByRole('button', { name: 'Plus d’actions' }).click();
+  await native.getByRole('menuitem', { name: 'Rechercher les mises à jour' }).click();
   const updates = native.getByRole('complementary', { name: 'Mise à jour de l’application' });
   await updates.getByText('Aucune mise à jour disponible sur votre canal.').waitFor();
   await updates.getByText('Version installée : v1.1.0-test.4').waitFor();

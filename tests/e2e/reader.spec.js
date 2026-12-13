@@ -196,6 +196,7 @@ test('les panneaux du lecteur restent accessibles sur mobile', async ({ page }, 
   test.skip(testInfo.project.name !== 'mobile-chromium', 'Scénario réservé au viewport mobile.');
   await mockReaderAPI(page);
   await page.goto(`/read?path=${encodeURIComponent(SOURCE_PATH)}`);
+  await openReaderMenu(page);
   await expect(page.getByRole('button', { name: 'Afficher le plan et les notes' })).toBeVisible();
   await page.getByRole('button', { name: 'Afficher le plan et les notes' }).click();
   await expect(page.getByRole('complementary', { name: 'Plan et annotations du document' })).toBeVisible();

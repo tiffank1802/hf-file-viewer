@@ -1206,7 +1206,7 @@ body.reader-open { overflow: hidden; }
 .reader-route-loading { position: fixed; z-index: 5000; inset: 0; display: grid; place-items: center; background: #edf2ef; color: var(--green-deep); font-size: 0.78rem; font-weight: 750; }
 .document-workspace ~ .auth-backdrop { z-index: 5300; }
 .document-workspace { position: fixed; z-index: 5000; inset: 0; display: grid; grid-template-rows: 54px minmax(0, 1fr); background: #edf2ef; color: var(--ink); }
-.reader-header { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 0 12px; border-bottom: 1px solid rgba(29, 58, 48, 0.12); background: rgba(255, 255, 255, 0.96); box-shadow: 0 1px 12px rgba(24, 58, 46, 0.08); }
+.reader-header { position: relative; z-index: 130; display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 0 12px; border-bottom: 1px solid rgba(29, 58, 48, 0.12); background: rgba(255, 255, 255, 0.96); box-shadow: 0 1px 12px rgba(24, 58, 46, 0.08); }
 .reader-menu-wrap { position: relative; display: flex; }
 .reader-menu-toggle { width: auto !important; padding: 0 12px; gap: 6px; }
 .reader-menu-toggle span { font-size: 0.72rem; font-weight: 650; }
