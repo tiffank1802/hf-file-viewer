@@ -179,6 +179,7 @@ test('sélection structurée → IA citée → retour au bloc → note persisté
   await expect(page.locator('#reader-block-b-energy')).toHaveClass(/focused/);
 
   if (isMobile) {
+    await openReaderMenu(page);
     await page.getByRole('button', { name: 'Masquer l’assistant' }).click();
   }
   await selectStructuredText(page);

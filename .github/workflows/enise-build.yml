@@ -86,18 +86,29 @@ jobs:
           mkdir -p dist
           tar -xzf enise-docs-web.tar.gz -C dist
           test "$(node -p "require('./dist/version.json').id")" = "$GITHUB_SHA"
-      - name: Deploy tested build
+      - name: Check Cloudflare credentials (skip deploy when unconfigured)
+        id: cfcreds
         shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo '::error::Configure CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in GitHub Actions before deploying.'
-            exit 1
+            echo '::warning::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID not configured in GitHub Actions — skipping Cloudflare deploy (validated artifacts still uploaded). Configure the secrets to enable automatic production deploys.'
+            echo 'configured=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'configured=true' >> "$GITHUB_OUTPUT"
           fi
+      - name: Deploy tested build
+        if: steps.cfcreds.outputs.configured == 'true'
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
           npx wrangler deploy --keep-vars | tee "$RUNNER_TEMP/cloudflare-deploy.log"
       - name: Check deployed revision and health
+        if: steps.cfcreds.outputs.configured == 'true'
         env:
           PRODUCTION_URL: ${{ vars.CLOUDFLARE_PRODUCTION_URL }}
         run: |
@@ -114,8 +125,11 @@ jobs:
 
   deploy-go-staging:
     name: Deploy Go API (staging)
+    # Skipped (not failed) until the GCP Workload Identity Federation repo
+    # variable is configured; production dispatch stays loud on purpose.
     if: >-
       github.event_name == 'push' && github.repository == 'tiffank1802/hf-file-viewer' &&
+      vars.WIF_PROVIDER != '' &&
       (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/arena/7b81b136-hf-file-viewer')
     needs: [web, api]
     permissions:
