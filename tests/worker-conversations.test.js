@@ -414,6 +414,39 @@ test('create + append round-trip: seq increments, preview/title update, list ord
   assert.deepEqual(detailPayload.messages[0].documents, citations);
 });
 
+test('contextPath up to the catalog 1500-rune cap is stored intact (trimmed); beyond clips at 1500', async () => {
+  const harness = await createHarness();
+  // 1001 runes (2002 bytes as é): over the former 512 cap, so the
+  // reader's exact contextPath match used to miss and fall back to
+  // the device cache. The stored path must survive untouched.
+  const longPath = `GM/${'é'.repeat(998)}`;
+  assert.equal([...longPath].length, 1001);
+  const created = await createConversation(harness, ALICE_TOKEN, {
+    title: 'Chemin long',
+    contextPath: `  ${longPath}  `,
+  });
+  assert.equal(created.conversation.contextPath, longPath, 'trimmed but not truncated at 512');
+
+  // Exactly at the cap passes intact, and the list round-trips it so
+  // the frontend filter (contextPath === sourcePath) can match.
+  const exactPath = 'x'.repeat(1500);
+  const exact = await createConversation(harness, ALICE_TOKEN, { title: 'Exact', contextPath: exactPath });
+  assert.equal(exact.conversation.contextPath, exactPath);
+
+  const list = await call(harness, '/api/chat/conversations', { token: ALICE_TOKEN });
+  const paths = (await list.json()).items.map((item) => item.contextPath);
+  assert.ok(paths.includes(longPath));
+  assert.ok(paths.includes(exactPath));
+
+  // Beyond the cap the value is clipped at exactly 1500 runes.
+  const beyond = await createConversation(harness, ALICE_TOKEN, {
+    title: 'Beyond',
+    contextPath: 'y'.repeat(1700),
+  });
+  assert.equal([...beyond.conversation.contextPath].length, 1500);
+  assert.equal(beyond.conversation.contextPath, 'y'.repeat(1500));
+});
+
 test('empty title takes the first message clipped at 80 runes; preview clips at 160', async () => {
   const harness = await createHarness();
   const created = await createConversation(harness, ALICE_TOKEN, { title: '   ', contextPath: '' });

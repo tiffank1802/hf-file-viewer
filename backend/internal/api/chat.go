@@ -12,10 +12,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"enise-docs/backend/internal/appwrite"
 	"enise-docs/backend/internal/cache"
@@ -157,7 +160,7 @@ func (l *chatLimiter) allow(key string) bool {
 }
 
 func (s *Server) handleChatStatus(w http.ResponseWriter, r *http.Request) error {
-	providers := s.chatProviders()
+	providers := s.chatProviders(r.Context())
 	primary := "local"
 	primaryModel := ""
 	status := "not-configured"
@@ -181,103 +184,8 @@ func (s *Server) handleChatStatus(w http.ResponseWriter, r *http.Request) error 
 	return nil
 }
 
-type chatModel struct {
-	ID        string
-	Label     string
-	Reasoning bool
-}
-
-// chatModelCatalog liste les modèles du sélecteur. Reasoning marque les
-// modèles qui réfléchissent avant d’écrire : le serveur leur donne un budget
-// de jetons plus large et encadre leur réflexion pour qu’il reste de la
-// place pour la réponse visible.
-var chatModelCatalog = map[string][]chatModel{
-	"cloudflare": {
-		{ID: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", Label: "Llama 3.3 70B (rapide)"},
-		{ID: "@cf/meta/llama-4-scout-17b-16e-instruct", Label: "Llama 4 Scout"},
-		{ID: "@cf/meta/llama-3.1-8b-instruct-fast", Label: "Llama 3.1 8B (économe)"},
-		{ID: "@cf/nvidia/nemotron-3-120b-a12b", Label: "Nemotron 3 Super", Reasoning: true},
-		{ID: "@cf/zai-org/glm-4.7-flash", Label: "GLM-4.7 Flash", Reasoning: true},
-		{ID: "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", Label: "DeepSeek R1 32B", Reasoning: true},
-	},
-	"openrouter": {
-		{ID: "openai/gpt-oss-120b:free", Label: "GPT-OSS 120B", Reasoning: true},
-		{ID: "nvidia/nemotron-3-ultra-550b-a55b:free", Label: "Nemotron 3 Ultra", Reasoning: true},
-		{ID: "nvidia/nemotron-3-super-120b-a12b:free", Label: "Nemotron 3 Super", Reasoning: true},
-		{ID: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", Label: "Nemotron Nano Omni", Reasoning: true},
-		{ID: "poolside/laguna-m.1:free", Label: "Laguna M.1", Reasoning: true},
-		{ID: "cohere/north-mini-code:free", Label: "North Mini Code", Reasoning: true},
-	},
-	"nvidia": {
-		{ID: "nvidia/nemotron-3-ultra-550b-a55b", Label: "Nemotron 3 Ultra", Reasoning: true},
-		{ID: "nvidia/nemotron-3-super-120b-a12b", Label: "Nemotron 3 Super", Reasoning: true},
-		{ID: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", Label: "Nemotron Nano Omni", Reasoning: true},
-		{ID: "openai/gpt-oss-120b", Label: "GPT-OSS 120B", Reasoning: true},
-		{ID: "deepseek-ai/deepseek-v4-pro", Label: "DeepSeek V4 Pro", Reasoning: true},
-		{ID: "z-ai/glm-5.1", Label: "GLM-5.1", Reasoning: true},
-	},
-	"opencode": {
-		{ID: "nemotron-3-ultra-free", Label: "Nemotron 3 Ultra", Reasoning: true},
-		{ID: "nemotron-3.5-lightning-free", Label: "Nemotron 3.5 Lightning", Reasoning: true},
-		{ID: "deepseek-v4-flash-free", Label: "DeepSeek V4 Flash", Reasoning: true},
-		{ID: "mimo-v2.5-free", Label: "MiMo-V2.5", Reasoning: true},
-		{ID: "minimax-m2.5-free", Label: "MiniMax M2.5", Reasoning: true},
-		{ID: "big-pickle", Label: "Big Pickle", Reasoning: true},
-	},
-}
-
-func (s *Server) chatProviders() []map[string]any {
-	ready := func(values ...string) bool {
-		for _, value := range values {
-			if strings.TrimSpace(value) == "" {
-				return false
-			}
-		}
-		return true
-	}
-	definitions := []struct {
-		id      string
-		label   string
-		model   string
-		enabled bool
-	}{
-		// Workers AI exige le jeton ET l’identifiant de compte.
-		{"cloudflare", "Cloudflare", s.cfg.CloudflareAIModel, ready(s.cfg.CloudflareAIToken, s.cfg.CloudflareAccountID)},
-		{"openrouter", "OpenRouter", s.cfg.OpenRouterModel, ready(s.cfg.OpenRouterAPIKey)},
-		{"nvidia", "NVIDIA", s.cfg.NvidiaModel, ready(s.cfg.NvidiaAPIKey)},
-		{"opencode", "OpenCode", s.cfg.OpenCodeModel, ready(s.cfg.OpenCodeAPIKey)},
-	}
-	out := make([]map[string]any, 0, len(definitions))
-	for _, definition := range definitions {
-		models := make([]map[string]any, 0, len(chatModelCatalog[definition.id]))
-		for _, model := range chatModelCatalog[definition.id] {
-			models = append(models, map[string]any{
-				"id":        model.ID,
-				"label":     model.Label,
-				"free":      true,
-				"reasoning": model.Reasoning,
-			})
-		}
-		out = append(out, map[string]any{
-			"id":      definition.id,
-			"label":   definition.label,
-			"model":   definition.model,
-			"enabled": definition.enabled,
-			"models":  models,
-		})
-	}
-	return out
-}
-
-// modelIsReasoning dit si le modèle choisi réfléchit avant de répondre.
-func modelIsReasoning(providerID, model string) bool {
-	for _, entry := range chatModelCatalog[providerID] {
-		if entry.ID == model {
-			return entry.Reasoning
-		}
-	}
-	return false
-}
+// Le catalogue des modèles (repli statique + listes fournisseurs en
+// direct, fusionnées et mises en cache) vit dans models.go.
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) error {
 	if !s.chatHits.allow(s.chatClientKey(r)) {
@@ -303,6 +211,30 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) error {
 		contextPath = ""
 	}
 	items, _ := s.chatCorpus(body)
+	// Une question qui commence par le nom d’un document vise ce document :
+	// « poly.pdf : résume-le ». Sans portée explicite, un nom unique devient
+	// la portée d’étude ; un nom partagé par plusieurs fichiers est listé
+	// avant de répondre, sans rien choisir à la place de l’utilisateur.
+	var leadCandidates []catalog.BucketItem
+	if len(items) > 0 && (body.Scope == nil || strings.TrimSpace(body.Scope.SourcePath) == "") {
+		matchedItems, remaining, matched := leadingDocumentReference(message, items)
+		switch {
+		case matched == 1:
+			if body.Scope == nil {
+				body.Scope = &chatScope{}
+			}
+			body.Scope.Type = "document"
+			body.Scope.SourcePath = matchedItems[0].Path
+			message = remaining
+			if message == "" {
+				message = "Présente ce document."
+			}
+			recordChatDocumentLead("scoped")
+		case matched > 1:
+			leadCandidates = matchedItems
+			recordChatDocumentLead("ambiguous")
+		}
+	}
 	var study *documentStudy
 	var scopedItem *catalog.BucketItem
 	if body.Scope != nil {
@@ -357,6 +289,18 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) error {
 	header.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
+	// Nom de document ambigu en tête de question : la réponse commence par
+	// les chemins candidats (triés, au plus cinq), sans porter la question
+	// sur un document choisi au hasard.
+	if len(leadCandidates) > 0 {
+		hits := ambiguousLeadHits(leadCandidates)
+		answer := ambiguousLeadAnswer(leadCandidates)
+		_ = writeSSE(w, "sources", map[string]any{"documents": publicHits(hits)})
+		_ = writeSSE(w, "delta", map[string]string{"text": answer})
+		s.finishChat(w, r, body, message, chatDraft{answer: answer, engine: "local"}, contextPath, hits, nil)
+		return nil
+	}
+
 	// Dans un document explicitement ciblé, une question générique comme
 	// « Résume ce document » est suffisante : elle n'a pas besoin de mots-clés
 	// de recherche dans le catalogue.
@@ -366,7 +310,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) error {
 		s.finishChat(w, r, body, message, chatDraft{answer: answer, engine: "local"}, contextPath, nil, study)
 		return nil
 	}
-	if len(items) == 0 {
+	// Sans aucun document indexé, une question générale peut encore être
+	// répondue par un moteur configuré : le repli local ne vaut que sans
+	// moteur prêt.
+	if len(items) == 0 && len(s.chatCandidates(body.Provider, body.Model)) == 0 {
 		answer := "La bibliothèque n’est pas encore indexée. Réessaie dans un instant."
 		_ = writeSSE(w, "delta", map[string]string{"text": answer})
 		s.finishChat(w, r, body, message, chatDraft{answer: answer, engine: "local"}, contextPath, nil, study)
@@ -583,6 +530,173 @@ func readChatRequest(w http.ResponseWriter, r *http.Request) (chatRequest, error
 	return body, nil
 }
 
+// chatDocumentLeadOutcomes is the bounded allowlist for the document-lead
+// metric: the outcome only, never a path or a question.
+var chatDocumentLeadOutcomes = stringSet("scoped", "ambiguous", "none")
+
+func recordChatDocumentLead(outcome string) {
+	if _, ok := chatDocumentLeadOutcomes[outcome]; !ok {
+		return
+	}
+	log.Printf("chat_document_lead outcome=%q", outcome)
+}
+
+// LeadingDocumentReference reports whether a chat question starts with a
+// document reference: « poly.pdf : résume-le ». It returns the matching
+// files (sorted), the question without the leading reference when exactly
+// one file matches, and the match count. Several matches keep the message
+// intact so the answer can list the candidates instead of guessing.
+func LeadingDocumentReference(message string, items []catalog.BucketItem) ([]catalog.BucketItem, string, int) {
+	return leadingDocumentReference(message, items)
+}
+
+func leadingDocumentReference(message string, items []catalog.BucketItem) ([]catalog.BucketItem, string, int) {
+	trimmed := strings.TrimSpace(message)
+	if trimmed == "" || len(items) == 0 {
+		return nil, message, 0
+	}
+	token, consumed := leadingReferenceToken(trimmed)
+	if token == "" || consumed <= 0 || consumed > len(trimmed) {
+		return nil, message, 0
+	}
+	if hasDotDotSegment(token) {
+		return nil, message, 0
+	}
+	normalizedToken, tokenErr := catalog.NormalizeFilePath(token)
+	tokenIsPath := tokenErr == nil
+	matches := make([]catalog.BucketItem, 0, 2)
+	for _, item := range items {
+		if strings.EqualFold(item.Type, "directory") {
+			continue
+		}
+		itemPath, err := catalog.NormalizeFilePath(item.Path)
+		if err != nil {
+			continue
+		}
+		if !leadingTokenMatches(token, normalizedToken, tokenIsPath, itemPath) {
+			continue
+		}
+		match := item
+		match.Path = itemPath
+		matches = append(matches, match)
+	}
+	if len(matches) == 0 {
+		return nil, message, 0
+	}
+	sort.Slice(matches, func(i, j int) bool { return matches[i].Path < matches[j].Path })
+	if len(matches) > 1 {
+		return matches, message, len(matches)
+	}
+	remaining := strings.TrimSpace(trimmed[consumed:])
+	remaining = strings.TrimLeft(remaining, " \t\r\n:,-?»\"'`")
+	remaining = strings.TrimSpace(remaining)
+	return matches, remaining, 1
+}
+
+// leadingReferenceToken extracts the first token of a question and how many
+// bytes it occupies. A quoted reference (« … ») may contain spaces; an
+// unquoted one ends at the first whitespace, with trailing ':' ',' '-' '?'
+// stripped for the comparison (they stay part of the consumed prefix).
+func leadingReferenceToken(message string) (string, int) {
+	if strings.HasPrefix(message, "«") {
+		if end := strings.Index(message, "»"); end >= 0 {
+			return strings.TrimSpace(message[len("«"):end]), end + len("»")
+		}
+	}
+	if message[0] == '"' || message[0] == '`' {
+		if end := strings.IndexByte(message[1:], message[0]); end >= 0 {
+			return strings.TrimSpace(message[1 : 1+end]), end + 2
+		}
+	}
+	end := len(message)
+	for index, r := range message {
+		if unicode.IsSpace(r) {
+			end = index
+			break
+		}
+	}
+	raw := message[:end]
+	token := strings.TrimLeft(raw, "«\"'`(")
+	token = strings.TrimRight(token, ":,-?\"'»`)")
+	return strings.TrimSpace(token), end
+}
+
+// leadingTokenMatches compares the leading token with one file: exact
+// basename (extension included), full normalized path, unique path suffix,
+// or basename without its extension. The extensionless form requires at
+// least three runes so a short word (« le », « a ») never scopes a document.
+func leadingTokenMatches(token, normalizedToken string, tokenIsPath bool, itemPath string) bool {
+	base := path.Base(itemPath)
+	if strings.EqualFold(token, base) {
+		return true
+	}
+	if tokenIsPath {
+		if strings.EqualFold(normalizedToken, itemPath) {
+			return true
+		}
+		if strings.HasSuffix(strings.ToLower(itemPath), "/"+strings.ToLower(normalizedToken)) {
+			return true
+		}
+	}
+	tokenBase := token
+	if tokenIsPath {
+		tokenBase = path.Base(normalizedToken)
+	}
+	if dot := strings.LastIndex(base, "."); dot > 0 {
+		if len([]rune(tokenBase)) >= 3 && strings.EqualFold(tokenBase, base[:dot]) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDotDotSegment(token string) bool {
+	for _, segment := range strings.FieldsFunc(token, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if strings.TrimSpace(segment) == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func sortedLeadCandidates(candidates []catalog.BucketItem) []catalog.BucketItem {
+	sorted := append([]catalog.BucketItem(nil), candidates...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
+	if len(sorted) > 5 {
+		sorted = sorted[:5]
+	}
+	return sorted
+}
+
+func ambiguousLeadHits(candidates []catalog.BucketItem) []chat.Hit {
+	sorted := sortedLeadCandidates(candidates)
+	hits := make([]chat.Hit, 0, len(sorted))
+	for _, candidate := range sorted {
+		hits = append(hits, chat.Hit{
+			Path:   candidate.Path,
+			Type:   "file",
+			Name:   chatFileName(candidate.Path),
+			Size:   candidate.Size,
+			Mtime:  candidate.Mtime,
+			Reason: "Plusieurs documents portent ce nom : précise le chemin.",
+		})
+	}
+	return hits
+}
+
+func ambiguousLeadAnswer(candidates []catalog.BucketItem) string {
+	sorted := sortedLeadCandidates(candidates)
+	var b strings.Builder
+	b.WriteString("Plusieurs documents portent ce nom — précise lequel tu veux ouvrir :\n\n")
+	for _, candidate := range sorted {
+		fmt.Fprintf(&b, "- `%s`\n", candidate.Path)
+	}
+	if extra := len(candidates) - len(sorted); extra > 0 {
+		fmt.Fprintf(&b, "\n…et %d autre(s) document(s) portent aussi ce nom.\n", extra)
+	}
+	return strings.TrimSpace(b.String())
+}
+
 func (s *Server) chatCorpus(body chatRequest) ([]catalog.BucketItem, string) {
 	doc, _, state := s.cache.Index()
 	if state != "fresh" {
@@ -712,12 +826,12 @@ type chatDraft struct {
 
 func (s *Server) composeAnswer(ctx context.Context, w http.ResponseWriter, message, contextPath string, history []chatTurn, hits []chat.Hit, providerID, modelOverride string, profile chat.Profile, study *documentStudy, surface string) chatDraft {
 	providers := s.chatCandidates(providerID, modelOverride)
-	if len(hits) == 0 {
-		answer := "Je n’ai pas trouvé de document qui corresponde. Essaie avec le nom d’un cours, une année (3A, 4A, 5A) ou TOEIC."
-		_ = writeSSE(w, "delta", map[string]string{"text": answer})
-		return chatDraft{answer: answer, engine: "local"}
-	}
 	if len(providers) == 0 {
+		if len(hits) == 0 {
+			answer := "Je n’ai pas trouvé de document qui corresponde. Essaie avec le nom d’un cours, une année (3A, 4A, 5A) ou TOEIC."
+			_ = writeSSE(w, "delta", map[string]string{"text": answer})
+			return chatDraft{answer: answer, engine: "local"}
+		}
 		answer := localAnswer(hits, nvidiaMissingNote)
 		if study != nil && study.ready() {
 			answer = localStudyAnswer(study, nvidiaMissingNote)
@@ -725,6 +839,9 @@ func (s *Server) composeAnswer(ctx context.Context, w http.ResponseWriter, messa
 		_ = writeSSE(w, "delta", map[string]string{"text": answer})
 		return chatDraft{answer: answer, engine: "local", note: nvidiaMissingNote}
 	}
+	// Aucun document trouvé ne ferme pas la question : une question de
+	// culture générale (ou hors index) doit atteindre le modèle quand un
+	// moteur est prêt. Le prompt liste alors « Aucun document vérifié ».
 	// Même sans texte lisible, le modèle rédige : il sait s’appuyer sur les
 	// noms et chemins des documents, et le prompt lui dit ce qui manque.
 
@@ -1012,6 +1129,9 @@ Réponds à la question posée, en français, de façon claire et utile.
 - Appuie-toi d’abord sur les extraits fournis et cite les documents par leur nom.
 - Les extraits viennent d’une lecture automatique : mots coupés, lettres manquantes ou noms de polices sont des défauts de lecture, pas du contenu. Reconstitue le sens et ignore le bruit.
 - Tu peux compléter avec tes connaissances générales sur le sujet, en le signalant (« en général… »).
+- Réponds normalement et complètement aux questions générales (culture générale, notions, définitions, calculs…) même si aucun document fourni ne couvre le sujet. Dis alors franchement qu’aucun document de la bibliothèque ne semble couvrir la question, puis réponds avec tes connaissances générales, sans inventer ni citation, ni document, ni chemin.
+- Cite [S1], [S2]… UNIQUEMENT pour les passages fournis comme preuves ou extraits dans cette conversation. N’utilise jamais ces identifiants pour tes connaissances générales.
+- Si la question commence par le nom d’un document ou par un chemin, ce document est la cible : appuie-toi d’abord sur ses extraits. S’il n’y a aucun extrait utile pour ce document, dis-le et réponds de façon générale.
 - N’invente jamais un chemin de fichier, une date, un barème ou un chiffre propre à l’ENISE qui n’apparaît pas dans les extraits.
 
 Mise en forme markdown : des titres « ## » adaptés à la question (par exemple Réponse, Détails, Documents à ouvrir), des listes quand c’est plus lisible. Termine par les chemins des documents utiles, entre backticks.`
@@ -1024,6 +1144,7 @@ La question demande une synthèse (structure d’un examen, déroulement, organi
 - Les extraits viennent d’une lecture automatique : mots coupés, lettres manquantes ou noms de polices sont des défauts de lecture. Reconstitue le sens et ignore le bruit.
 - Si un document n’a pas de texte lisible, sers-toi de son nom et de son chemin (année, semestre, type : cours, TD, partiel, annale) et dis-le.
 - Tu peux compléter avec tes connaissances générales sur la matière, en le signalant ; n’invente pas de durée, de barème ni de coefficient propre à l’ENISE.
+- Cite [Sn] uniquement pour les passages fournis ; pour tes connaissances générales, signale-le sans inventer de citation ni de chemin.
 
 Mise en forme markdown : des titres « ## » adaptés (par exemple Réponse, Structure de l’examen, Notions à réviser, Documents à ouvrir), des listes numérotées ou à puces. Termine par les chemins des documents utiles, entre backticks.`
 

@@ -3,16 +3,24 @@ import {
   FiArrowRight,
   FiChevronDown,
   FiChevronUp,
+  FiCheckSquare,
   FiCircle,
+  FiClipboard,
+  FiCopy,
+  FiDownload,
+  FiEdit3,
   FiExternalLink,
   FiGrid,
   FiImage,
   FiLink,
+  FiList,
   FiMaximize,
   FiMousePointer,
   FiMove,
   FiPenTool,
+  FiSearch,
   FiSquare,
+  FiTag,
   FiTrash2,
   FiType,
   FiX,
@@ -27,6 +35,15 @@ import * as markdownParse from '../reader/markdownParse.js';
 // file use them once present and fall back to the local adapters below
 // until then, instead of failing the build on a missing named export.
 import * as canvasModel from './canvasModel.js';
+import {
+  RIBBON_TABS,
+  RIBBON_TAB_STORAGE_KEY,
+  groupsForTab,
+  isValidRibbonTabId,
+  readRibbonCollapsed,
+  ribbonGroupStateKey,
+  toggleRibbonGroup,
+} from './ribbonModel.js';
 
 const {
   clampZoom,
@@ -71,8 +88,6 @@ const {
 
 const WORLD_SIZE = 8000;
 const MAX_IMAGE_BYTES = 256 * 1024;
-const SHAPE_KINDS_ORDER = ['rect', 'ellipse', 'arrow'];
-const SHAPE_LABELS = { rect: 'rectangle', ellipse: 'ellipse', arrow: 'flèche' };
 const COLOR_CHOICES = [
   ['#ffd60a', 'Jaune'],
   ['#34c759', 'Vert'],
@@ -81,6 +96,61 @@ const COLOR_CHOICES = [
   ['#bf5af2', 'Violet'],
   ['#8e8e93', 'Gris'],
 ];
+
+// Ribbon item icons keyed by action id (ribbonModel). Actions without
+// an entry render their label only (background choices, the bold
+// glyph, and the colour palette, which renders the dots themselves).
+const RIBBON_ACTION_ICONS = {
+  select: FiMousePointer,
+  hand: FiMove,
+  eraser: FiTrash2,
+  text: FiType,
+  sticky: FiSquare,
+  task: FiCheckSquare,
+  insertTask: FiCheckSquare,
+  copy: FiCopy,
+  paste: FiClipboard,
+  duplicate: FiCopy,
+  delete: FiTrash2,
+  find: FiSearch,
+  formatBullet: FiList,
+  formatBold: null,
+  shapeRect: FiSquare,
+  shapeEllipse: FiCircle,
+  shapeArrow: FiArrowRight,
+  table: FiGrid,
+  link: FiLink,
+  image: FiImage,
+  inkPen: FiPenTool,
+  inkHighlighter: FiEdit3,
+  pageRailToggle: FiGrid,
+  zoomReset: FiZoomIn,
+  zoomOut: FiZoomOut,
+  zoomIn: FiZoomIn,
+  fitPage: FiMaximize,
+  clearFind: FiX,
+  exportJson: FiDownload,
+  tagList: FiTag,
+};
+
+function ribbonStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    // Storage access can throw (blocked cookies, private mode); the
+    // ribbon then simply does not persist its tab/group state.
+    return null;
+  }
+}
+
+function initialRibbonTabId() {
+  try {
+    const stored = ribbonStorage()?.getItem(RIBBON_TAB_STORAGE_KEY);
+    return isValidRibbonTabId(stored) ? stored : 'home';
+  } catch {
+    return 'home';
+  }
+}
 
 function withAlpha(hex, alpha) {
   if (typeof hex !== 'string' || !/^#[0-9a-f]{6}$/i.test(hex)) return hex;
@@ -777,6 +847,10 @@ export default function CanvasWorkspace({
   initialPdfPageIndex = 0,
   background,
   backgroundPattern,
+  // Optional: when the parent owns background persistence (NotesApp
+  // does), it passes this callback and the ribbon "Mise en page" tab
+  // gains its Fond group. Without it the group stays hidden.
+  onBackgroundChange,
 }) {
   const viewportRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -793,6 +867,7 @@ export default function CanvasWorkspace({
   const clipboardRef = useRef([]);
   const editingTextareaRef = useRef(null);
   const findOpenRef = useRef(false);
+  const ribbonTabRefs = useRef(new Map());
 
   const [tool, setTool] = useState('select');
   const [shapeKind, setShapeKind] = useState('rect');
@@ -810,6 +885,12 @@ export default function CanvasWorkspace({
   const [findOpen, setFindOpenState] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [findIndex, setFindIndex] = useState(0);
+  const [activeRibbonTab, setActiveRibbonTab] = useState(initialRibbonTabId);
+  const [ribbonCollapsed, setRibbonCollapsed] = useState(
+    () => readRibbonCollapsed(ribbonStorage()),
+  );
+  const [showPageRail, setShowPageRail] = useState(true);
+  const [hasClipboard, setHasClipboard] = useState(false);
 
   const resolvedBackground = ['blank', 'dots', 'grid', 'lines'].includes(backgroundPattern ?? background)
     ? (backgroundPattern ?? background)
@@ -868,6 +949,15 @@ export default function CanvasWorkspace({
   useEffect(() => {
     elementsRef.current = elements;
   }, [elements]);
+
+  // Persist the active ribbon tab (validated against the tab ids).
+  useEffect(() => {
+    try {
+      ribbonStorage()?.setItem(RIBBON_TAB_STORAGE_KEY, activeRibbonTab);
+    } catch {
+      // Best-effort: a blocked storage must not break the canvas.
+    }
+  }, [activeRibbonTab]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -959,6 +1049,7 @@ export default function CanvasWorkspace({
     setFindQuery('');
     setFindIndex(0);
     clipboardRef.current = [];
+    setHasClipboard(false);
   }, [canvasId, selectSingle, setFindOpen]);
 
   const applyView = useCallback((nextPan, nextZoom) => {
@@ -1060,6 +1151,7 @@ export default function CanvasWorkspace({
         if (copied.length) {
           event.preventDefault();
           clipboardRef.current = copied;
+          setHasClipboard(true);
         }
         return;
       }
@@ -1653,15 +1745,6 @@ export default function CanvasWorkspace({
     updateElement(selectedId, { color: nextColor });
   }
 
-  function activateShapeTool() {
-    if (tool === 'shape') {
-      const index = SHAPE_KINDS_ORDER.indexOf(shapeKind);
-      setShapeKind(SHAPE_KINDS_ORDER[(index + 1) % SHAPE_KINDS_ORDER.length]);
-    } else {
-      setTool('shape');
-    }
-  }
-
   const zoomByFactor = useCallback((factor) => {
     const rect = viewportRef.current?.getBoundingClientRect();
     const center = rect ? { x: rect.width / 2, y: rect.height / 2 } : { x: 0, y: 0 };
@@ -1679,6 +1762,237 @@ export default function CanvasWorkspace({
   const handleZoom100 = useCallback(() => {
     zoomByFactor(1 / zoomRef.current);
   }, [zoomByFactor]);
+
+  // --- Ribbon actions -----------------------------------------------------
+  // Formatting buttons only apply while a text/sticky element is being
+  // edited (the same context as the per-element format bar).
+  const editingElement = elements.find((item) => item.id === editingId) ?? null;
+  const canFormatText = !readOnly && Boolean(editingId)
+    && (editingElement?.type === 'text' || editingElement?.type === 'sticky');
+  const hasSelection = elements.some(
+    (item) => item && selectedIds.has(item.id) && item.type !== 'pdf-page',
+  );
+
+  function activateShapeKind(kind) {
+    setShapeKind(kind);
+    setTool('shape');
+  }
+
+  function handleCopySelection() {
+    const copied = elementsRef.current
+      .filter((item) => item && selectedIdsRef.current.has(item.id) && item.type !== 'pdf-page')
+      .map(cloneElementData);
+    if (!copied.length) return;
+    clipboardRef.current = copied;
+    setHasClipboard(true);
+  }
+
+  function handlePasteClipboard() {
+    if (readOnly || !clipboardRef.current.length) return;
+    const snapshot = clipboardRef.current.map(cloneElementData);
+    const duplicated = duplicateElementsAdapter(
+      snapshot,
+      snapshot.map((item) => item.id),
+      30,
+      30,
+    );
+    const copies = (duplicated.copies || []).filter((item) => item && typeof item === 'object');
+    if (!copies.length) return;
+    const baseZ = nextZ(elementsRef.current);
+    updateElements([
+      ...elementsRef.current,
+      ...copies.map((item, index) => ({ ...item, z: baseZ + index })),
+    ]);
+    selectIds(duplicated.newIds);
+  }
+
+  function handleInsertTask() {
+    if (readOnly) return;
+    // While editing text, a checklist line is a formatting operation;
+    // otherwise it creates a seeded checklist block at the centre.
+    if (canFormatText && editingElement) {
+      applyTextFormatting(editingElement, 'task');
+      return;
+    }
+    const center = canvasCenterPoint();
+    const created = createElement('text', { x: center.x - 110, y: center.y - 32 }, {
+      z: nextZ(elementsRef.current),
+      text: '- [ ] ',
+    });
+    const element = withCreationPageMeta(created);
+    updateElements([...elementsRef.current, element]);
+    selectSingle(element.id);
+    setTool('select');
+    setEditingId(element.id);
+  }
+
+  function handleExportJson() {
+    try {
+      const payload = {
+        title: typeof canvas?.title === 'string' ? canvas.title : '',
+        elements: stripPdfPageImages(elementsRef.current),
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const date = new Date().toISOString().slice(0, 10);
+      const safeTitle = String(canvas?.title || '')
+        .trim()
+        .replace(/[\\/:*?"<>|]+/g, '-')
+        .replace(/\s+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'note';
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `${safeTitle}-${date}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      onNotice?.('Note exportée en JSON.');
+    } catch {
+      onNotice?.('Export JSON impossible dans ce navigateur.');
+    }
+  }
+
+  function handleTagList() {
+    const seen = new Set();
+    const tags = [];
+    for (const element of elementsRef.current) {
+      if (!element || element.type === 'pdf-page') continue;
+      for (const tag of extractTagsFromElement(element)) {
+        const key = tag.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          tags.push(tag);
+        }
+      }
+    }
+    onNotice?.(tags.length
+      ? `${tags.length} étiquette(s) dans cette note : ${tags.map((tag) => `#${tag}`).join(', ')}`
+      : 'Aucune étiquette dans cette note.');
+  }
+
+  function selectRibbonTab(tabId) {
+    if (isValidRibbonTabId(tabId)) setActiveRibbonTab(tabId);
+  }
+
+  function handleToggleRibbonGroup(tabId, groupId) {
+    const storage = ribbonStorage();
+    setRibbonCollapsed(toggleRibbonGroup(storage ?? ribbonCollapsed, tabId, groupId));
+  }
+
+  function handleRibbonTabKeyDown(event) {
+    if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const ids = RIBBON_TABS.map((tab) => tab.id);
+    const currentIndex = ids.indexOf(resolveActiveRibbonTab());
+    let nextIndex = currentIndex;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % ids.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + ids.length) % ids.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = ids.length - 1;
+    selectRibbonTab(ids[nextIndex]);
+    ribbonTabRefs.current.get(ids[nextIndex])?.focus();
+  }
+
+  function resolveActiveRibbonTab() {
+    return isValidRibbonTabId(activeRibbonTab) ? activeRibbonTab : 'home';
+  }
+
+  function ribbonItemState(entry) {
+    let pressed;
+    switch (entry.action) {
+      case 'select': pressed = tool === 'select'; break;
+      case 'hand': pressed = tool === 'hand'; break;
+      case 'eraser': pressed = tool === 'eraser'; break;
+      case 'text': pressed = tool === 'text'; break;
+      case 'sticky': pressed = tool === 'sticky'; break;
+      case 'shapeRect': pressed = tool === 'shape' && shapeKind === 'rect'; break;
+      case 'shapeEllipse': pressed = tool === 'shape' && shapeKind === 'ellipse'; break;
+      case 'shapeArrow': pressed = tool === 'shape' && shapeKind === 'arrow'; break;
+      case 'table': pressed = tool === 'table'; break;
+      case 'link': pressed = tool === 'link'; break;
+      case 'inkPen': pressed = tool === 'ink' && inkStyle === 'pen'; break;
+      case 'inkHighlighter': pressed = tool === 'ink' && inkStyle === 'highlighter'; break;
+      case 'background': pressed = resolvedBackground === entry.value; break;
+      case 'pageRailToggle': pressed = showPageRail; break;
+      default: pressed = undefined; break;
+    }
+
+    let disabled = false;
+    if (entry.action === 'formatBold' || entry.action === 'formatBullet') {
+      disabled = !canFormatText;
+    } else if (entry.action === 'copy') {
+      disabled = !hasSelection;
+    } else if (entry.action === 'paste') {
+      disabled = readOnly || !hasClipboard;
+    } else if (entry.action === 'duplicate' || entry.action === 'delete') {
+      disabled = readOnly || !hasSelection;
+    } else if (entry.action === 'clearFind') {
+      disabled = !findOpen && !findQuery;
+    } else if (entry.action === 'fitPage') {
+      disabled = !pdfPages.length;
+    } else if (entry.action === 'background') {
+      disabled = typeof onBackgroundChange !== 'function';
+    } else if ([
+      'text', 'sticky', 'task', 'insertTask', 'eraser',
+      'shapeRect', 'shapeEllipse', 'shapeArrow', 'table', 'link', 'image',
+      'inkPen', 'inkHighlighter',
+    ].includes(entry.action)) {
+      disabled = readOnly;
+    }
+    return { pressed, disabled };
+  }
+
+  function handleRibbonAction(entry) {
+    switch (entry.action) {
+      case 'select': setTool('select'); break;
+      case 'hand': setTool('hand'); break;
+      case 'eraser': if (!readOnly) setTool('eraser'); break;
+      case 'text': if (!readOnly) setTool('text'); break;
+      case 'sticky': if (!readOnly) setTool('sticky'); break;
+      case 'task':
+      case 'insertTask': handleInsertTask(); break;
+      case 'copy': handleCopySelection(); break;
+      case 'paste': handlePasteClipboard(); break;
+      case 'duplicate': handleDuplicateSelection(); break;
+      case 'delete': handleDeleteSelection(); break;
+      case 'find': setFindOpen(true); break;
+      case 'formatBold':
+        if (canFormatText && editingElement) applyTextFormatting(editingElement, 'bold');
+        break;
+      case 'formatBullet':
+        if (canFormatText && editingElement) applyTextFormatting(editingElement, 'list');
+        break;
+      case 'shapeRect': if (!readOnly) activateShapeKind('rect'); break;
+      case 'shapeEllipse': if (!readOnly) activateShapeKind('ellipse'); break;
+      case 'shapeArrow': if (!readOnly) activateShapeKind('arrow'); break;
+      case 'table': if (!readOnly) setTool('table'); break;
+      case 'link': if (!readOnly) setTool('link'); break;
+      case 'image': if (!readOnly) openImagePicker(); break;
+      case 'inkPen':
+        setInkStyle('pen');
+        if (!readOnly) setTool('ink');
+        break;
+      case 'inkHighlighter':
+        setInkStyle('highlighter');
+        if (!readOnly) setTool('ink');
+        break;
+      case 'background': onBackgroundChange?.(entry.value); break;
+      case 'pageRailToggle': setShowPageRail((current) => !current); break;
+      case 'zoomReset': handleZoom100(); break;
+      case 'zoomOut': zoomByFactor(1 / 1.2); break;
+      case 'zoomIn': zoomByFactor(1.2); break;
+      case 'fitPage': goToPdfPage(0); break;
+      case 'clearFind':
+        setFindQuery('');
+        setFindIndex(0);
+        setFindOpen(false);
+        break;
+      case 'exportJson': handleExportJson(); break;
+      case 'tagList': handleTagList(); break;
+      default: break;
+    }
+  }
 
   const selectedElement = elements.find((item) => item.id === selectedId) ?? null;
   const activeColor = selectedElement?.color ?? color;
@@ -1745,6 +2059,63 @@ export default function CanvasWorkspace({
           </span>
         ))}
       </div>
+    );
+  }
+
+  function renderRibbonPalette() {
+    return (
+      <div className="notes-palette notes-ribbon-palette" role="group" aria-label="Couleurs">
+        {COLOR_CHOICES.map(([value, name]) => (
+          <button
+            key={value}
+            type="button"
+            className="notes-color-dot"
+            style={{ backgroundColor: value }}
+            aria-label={name}
+            aria-pressed={activeColor === value}
+            title={name}
+            disabled={readOnly}
+            onClick={() => pickColor(value)}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  function renderRibbonItem(entry) {
+    const { pressed, disabled } = ribbonItemState(entry);
+    const Icon = RIBBON_ACTION_ICONS[entry.action] ?? null;
+    return (
+      <button
+        key={entry.id}
+        type="button"
+        className="notes-ribbon-item"
+        aria-pressed={pressed}
+        aria-label={entry.label}
+        title={entry.label}
+        disabled={disabled}
+        onPointerDown={(event) => {
+          // Formatting the text being edited must not blur its
+          // textarea first (that would commit the edit and disable
+          // the button before the click lands) — same guard as the
+          // per-element format bar.
+          if (
+            canFormatText
+            && ['formatBold', 'formatBullet', 'task', 'insertTask'].includes(entry.action)
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}
+        onClick={() => handleRibbonAction(entry)}
+      >
+        {Icon ? (
+          <Icon aria-hidden="true" />
+        ) : entry.action === 'formatBold' ? (
+          <span className="notes-ribbon-item-glyph" aria-hidden="true"><strong>B</strong></span>
+        ) : null}
+        <span>{entry.label}</span>
+      </button>
     );
   }
 
@@ -2043,7 +2414,16 @@ export default function CanvasWorkspace({
     return style;
   }
 
-  const ShapeIcon = shapeKind === 'ellipse' ? FiCircle : shapeKind === 'arrow' ? FiArrowRight : FiSquare;
+  // The Fond group only exists when the parent accepts background
+  // changes; without onBackgroundChange its items are filtered out.
+  const visibleRibbonGroups = groupsForTab(activeRibbonTab)
+    .map((group) => ({
+      ...group,
+      items: group.items.filter(
+        (entry) => entry.action !== 'background' || typeof onBackgroundChange === 'function',
+      ),
+    }))
+    .filter((group) => group.items.length > 0);
 
   return (
     <div className="notes-canvas-shell">
@@ -2185,7 +2565,7 @@ export default function CanvasWorkspace({
           ) : null}
         </div>
 
-        {pdfPages.length > 0 && (
+        {showPageRail && pdfPages.length > 0 && (
           <div className="notes-page-rail" aria-label="Pages du PDF">
             <button
               type="button"
@@ -2291,61 +2671,71 @@ export default function CanvasWorkspace({
         </div>
       ) : null}
 
-      <div className="notes-toolbar" role="toolbar" aria-label="Outils de notes">
-        <button type="button" className="notes-tool-button" aria-pressed={tool === 'select'} aria-label="Sélection" title="Sélection" onClick={() => setTool('select')}>
-          <FiMousePointer aria-hidden="true" />
-        </button>
-        <button type="button" className="notes-tool-button" aria-pressed={tool === 'hand'} aria-label="Déplacer" title="Déplacer" onClick={() => setTool('hand')}>
-          <FiMove aria-hidden="true" />
-        </button>
-        <button type="button" className="notes-tool-button" aria-pressed={tool === 'text'} aria-label="Texte" title="Texte" disabled={readOnly} onClick={() => setTool('text')}>
-          <FiType aria-hidden="true" />
-        </button>
-        <button type="button" className="notes-tool-button" aria-pressed={tool === 'sticky'} aria-label="Post-it" title="Post-it" disabled={readOnly} onClick={() => setTool('sticky')}>
-          <FiSquare aria-hidden="true" />
-        </button>
-        <button type="button" className="notes-tool-button" aria-pressed={tool === 'shape'} aria-label={`Forme : ${SHAPE_LABELS[shapeKind]}`} title={`Forme : ${SHAPE_LABELS[shapeKind]}`} disabled={readOnly} onClick={activateShapeTool}>
-          <ShapeIcon aria-hidden="true" />
-        </button>
-        <button type="button" className="notes-tool-button" aria-pressed={tool === 'ink'} aria-label="Dessin" title="Dessin" disabled={readOnly} onClick={() => setTool('ink')}>
-          <FiPenTool aria-hidden="true" />
-        </button>
-        {tool === 'ink' && !readOnly ? (
-          <div className="notes-ink-style" role="group" aria-label="Style d’encre">
-            <button type="button" aria-pressed={inkStyle === 'pen'} onClick={() => setInkStyle('pen')}>
-              Stylo
-            </button>
-            <button type="button" aria-pressed={inkStyle === 'highlighter'} onClick={() => setInkStyle('highlighter')}>
-              Surligneur
-            </button>
-          </div>
-        ) : null}
-        <button type="button" className="notes-tool-button" aria-pressed={tool === 'table'} aria-label="Tableau" title="Tableau" disabled={readOnly} onClick={() => setTool('table')}>
-          <FiGrid aria-hidden="true" />
-        </button>
-        <button type="button" className="notes-tool-button" aria-pressed={tool === 'link'} aria-label="Lien" title="Lien" disabled={readOnly} onClick={() => setTool('link')}>
-          <FiLink aria-hidden="true" />
-        </button>
-        <button type="button" className="notes-tool-button" aria-label="Image" title="Image" disabled={readOnly} onClick={openImagePicker}>
-          <FiImage aria-hidden="true" />
-        </button>
-        <button type="button" className="notes-tool-button" aria-pressed={tool === 'eraser'} aria-label="Gomme" title="Gomme" disabled={readOnly} onClick={() => setTool('eraser')}>
-          <FiTrash2 aria-hidden="true" />
-        </button>
-        <div className="notes-palette" role="group" aria-label="Couleurs">
-          {COLOR_CHOICES.map(([value, name]) => (
+      <div className={`notes-ribbon notes-toolbar${findOpen ? ' is-find-open' : ''}`} role="toolbar" aria-label="Ruban de notes">
+        <div
+          className="notes-ribbon-tabs"
+          role="tablist"
+          aria-label="Onglets du ruban"
+          onKeyDown={handleRibbonTabKeyDown}
+        >
+          {RIBBON_TABS.map((tab) => (
             <button
-              key={value}
+              key={tab.id}
+              ref={(node) => {
+                if (node) ribbonTabRefs.current.set(tab.id, node);
+                else ribbonTabRefs.current.delete(tab.id);
+              }}
+              id={`notes-ribbon-tab-${tab.id}`}
               type="button"
-              className="notes-color-dot"
-              style={{ backgroundColor: value }}
-              aria-label={name}
-              aria-pressed={activeColor === value}
-              title={name}
-              disabled={readOnly}
-              onClick={() => pickColor(value)}
-            />
+              role="tab"
+              aria-selected={resolveActiveRibbonTab() === tab.id}
+              aria-controls="notes-ribbon-panel"
+              tabIndex={resolveActiveRibbonTab() === tab.id ? 0 : -1}
+              className="notes-ribbon-tab"
+              onClick={() => selectRibbonTab(tab.id)}
+            >
+              {tab.label}
+            </button>
           ))}
+        </div>
+        <div
+          className="notes-ribbon-body"
+          id="notes-ribbon-panel"
+          role="tabpanel"
+          aria-labelledby={`notes-ribbon-tab-${resolveActiveRibbonTab()}`}
+        >
+          <div className="notes-ribbon-groups">
+            {visibleRibbonGroups.map((group) => {
+              const stateKey = ribbonGroupStateKey(activeRibbonTab, group.id);
+              const collapsed = ribbonCollapsed[stateKey] === true;
+              const itemsId = `notes-ribbon-group-${activeRibbonTab}-${group.id}`;
+              return (
+                <div key={group.id} className="notes-ribbon-group">
+                  <button
+                    type="button"
+                    className="notes-ribbon-group-head"
+                    aria-expanded={!collapsed}
+                    aria-controls={itemsId}
+                    onClick={() => handleToggleRibbonGroup(activeRibbonTab, group.id)}
+                  >
+                    <span>{group.label}</span>
+                    <FiChevronDown aria-hidden="true" />
+                  </button>
+                  {!collapsed ? (
+                    <div className="notes-ribbon-group-items" id={itemsId}>
+                      {group.items.map((entry) => (
+                        entry.action === 'palette' ? (
+                          <div key={entry.id} className="notes-ribbon-palette-wrap">
+                            {renderRibbonPalette()}
+                          </div>
+                        ) : renderRibbonItem(entry)
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
 

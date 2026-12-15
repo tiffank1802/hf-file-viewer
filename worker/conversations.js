@@ -31,7 +31,11 @@ const MAX_MESSAGE_RUNES = 8000; // Go chatBodyRunes (appwrite/chats.go)
 const MAX_TITLE_RUNES = 160; // Go chatTitleRunes
 const MAX_FIRST_TITLE_RUNES = 80;
 const MAX_PREVIEW_RUNES = 160; // Go chatPreviewRunes
-const MAX_CONTEXT_PATH_RUNES = 512; // Go chatPathRunes
+// catalog.MaxPathLength (backend/internal/catalog): bucket paths may
+// run to 1500 runes. The former 512 cap truncated longer contextPaths,
+// so they never matched the document on list/restore and the reader
+// silently fell back to the device cache.
+const MAX_CONTEXT_PATH_RUNES = 1500;
 const MAX_MESSAGES_PER_CONVERSATION = 1000;
 const TAURI_ORIGINS = new Set([
   'tauri://localhost',

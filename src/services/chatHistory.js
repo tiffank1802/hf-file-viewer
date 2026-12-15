@@ -374,6 +374,17 @@ export function guestHistoryFor(path, now = Date.now()) {
 }
 
 /**
+ * The single local cache entry for one document ({ updatedAt,
+ * messages }), or null. The history panel shows it read-only to
+ * guests as their only conversation for the document.
+ */
+export function guestHistoryEntryFor(path, now = Date.now()) {
+  if (!path) return null;
+  const entry = readGuestHistory(now)[path];
+  return entry ? { updatedAt: entry.updatedAt || 0, messages: entry.messages || [] } : null;
+}
+
+/**
  * Pure guest append: returns a new map (the input is not mutated),
  * skipping messages whose clientId (or id) is already stored for the
  * path, and keeping only the last 100 messages per path.
@@ -422,13 +433,98 @@ function appendToGuestCache(path, msgs, authorUserId) {
 // High-level history operations
 // ---------------------------------------------------------------------------
 
-function messageTime(item) {
-  const raw = String(item?.updatedAt || '');
+/**
+ * Millisecond timestamp for a stored history value: numbers and Dates
+ * pass through, strings are parsed, and the D1 CURRENT_TIMESTAMP
+ * rendering "YYYY-MM-DD HH:MM:SS" (UTC) — which some engines refuse —
+ * is normalised before giving up. Unparseable values are 0.
+ */
+export function historyTime(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value instanceof Date) return value.getTime();
+  const raw = String(value || '');
   let at = Date.parse(raw);
-  // D1 CURRENT_TIMESTAMP renders "YYYY-MM-DD HH:MM:SS" (UTC), which
-  // some engines refuse to parse; normalise it before giving up.
   if (Number.isNaN(at) && raw.includes(' ')) at = Date.parse(`${raw.replace(' ', 'T')}Z`);
   return Number.isNaN(at) ? 0 : at;
+}
+
+/**
+ * One-line, length-capped error text safe to surface in the UI (for
+ * example as a `title` attribute). Control characters are collapsed.
+ */
+export function sanitizeHistoryError(error, fallback = 'Historique indisponible.') {
+  const candidate = typeof error?.message === 'string'
+    ? error.message
+    : typeof error === 'string' ? error : '';
+  const raw = Array.from(candidate)
+    .map((char) => {
+      const code = char.codePointAt(0);
+      return code <= 31 || code === 127 ? ' ' : char;
+    })
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const clipped = Array.from(raw).slice(0, 200).join('').trim();
+  return clipped || fallback;
+}
+
+/**
+ * Pure projection of a conversations list payload for one document:
+ * keep only entries whose contextPath is the document, newest first
+ * (D1 timestamps included), capped at 20, shaped for the history
+ * panel as { id, title, preview, updatedAt }. An empty title falls
+ * back to the preview, then to a generic French label.
+ */
+export function historyEntriesFromPayload(payload, sourcePath) {
+  if (!sourcePath) return [];
+  const items = Array.isArray(payload) ? payload : Array.isArray(payload?.items) ? payload.items : [];
+  return items
+    .filter((item) => item && typeof item === 'object' && item.id && item.contextPath === sourcePath)
+    .map((item) => {
+      const preview = String(item.preview || '').trim();
+      const title = String(item.title || '').trim();
+      return {
+        id: String(item.id),
+        title: title || preview || 'Conversation sans titre',
+        preview,
+        updatedAt: item.updatedAt || '',
+      };
+    })
+    .sort((a, b) => historyTime(b.updatedAt) - historyTime(a.updatedAt))
+    .slice(0, 20);
+}
+
+const STORED_PREFIX_RUNES = 160;
+
+/**
+ * Best-effort flush dedupe (pure): drop guest messages whose role and
+ * body prefix (first 160 runes, whitespace-normalised) already appear
+ * in the last 50 stored messages of the target conversation. Server
+ * rows carry no clientId, so this prefix match is the only signal;
+ * identical guest repeats beyond the stored count are kept (multiset
+ * consumption), and empty bodies pass through for the caller to skip.
+ */
+export function withoutAlreadyStoredMessages(storedMessages, guestMessages) {
+  const list = Array.isArray(guestMessages) ? guestMessages : [];
+  if (!Array.isArray(storedMessages) || !storedMessages.length) return [...list];
+  const bodyOf = (msg) => String(msg?.body ?? msg?.text ?? msg?.content ?? '');
+  const keyOf = (msg) => `${msg?.role === 'assistant' ? 'assistant' : 'user'}\u0000${
+    Array.from(bodyOf(msg).replace(/\s+/g, ' ').trim()).slice(0, STORED_PREFIX_RUNES).join('')
+  }`;
+  const counts = new Map();
+  for (const stored of storedMessages.slice(-50)) {
+    if (!stored || typeof stored !== 'object' || !bodyOf(stored).trim()) continue;
+    const key = keyOf(stored);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return list.filter((msg) => {
+    if (!msg || typeof msg !== 'object' || !bodyOf(msg).trim()) return true;
+    const key = keyOf(msg);
+    const count = counts.get(key) || 0;
+    if (!count) return true;
+    counts.set(key, count - 1);
+    return false;
+  });
 }
 
 function guestRestored(sourcePath) {
@@ -442,7 +538,9 @@ function guestRestored(sourcePath) {
  * Load the reader history for one document.
  * Authenticated: the latest server conversation whose contextPath is the
  * document takes precedence; ANY server failure (401/404/405/network)
- * falls back to the guest cache for the path. Guests read the cache.
+ * falls back to the guest cache for the path and reports the sanitized
+ * `error` so the UI can say the server history was unavailable instead
+ * of failing silently. Guests read the cache (never an `error`).
  * AbortError (caller cancellation) is rethrown, as it is not a server
  * answer. Returned messages are already in ReaderAssistant shape.
  */
@@ -451,9 +549,7 @@ export async function loadHistoryForDocument({ sourcePath, authenticated, signal
   if (authenticated) {
     try {
       const payload = await listConversationsRaw(signal);
-      const items = (Array.isArray(payload?.items) ? payload.items : [])
-        .filter((item) => item && item.contextPath === sourcePath && item.id);
-      const latest = items.sort((a, b) => messageTime(b) - messageTime(a))[0];
+      const latest = historyEntriesFromPayload(payload, sourcePath)[0];
       if (latest) {
         const detail = await loadConversationRaw(latest.id, signal);
         return {
@@ -465,7 +561,7 @@ export async function loadHistoryForDocument({ sourcePath, authenticated, signal
       return guestRestored(sourcePath);
     } catch (error) {
       if (error?.name === 'AbortError' || signal?.aborted) throw error;
-      return guestRestored(sourcePath);
+      return { ...guestRestored(sourcePath), error: sanitizeHistoryError(error) };
     }
   }
   return guestRestored(sourcePath);
@@ -492,12 +588,20 @@ function conversationIdFrom(payload) {
 /**
  * Persist one completed exchange (user + assistant). Authenticated
  * sessions append to the account conversation (creating it on first
- * use); on 405 or any other server failure the exchange falls back to
- * the guest cache. Guests always use the cache. Empty texts are skipped.
- * Returns the conversationId to keep using (null for cache-only writes).
+ * use); on 405 or any other server failure the not-yet-stored part of
+ * the exchange falls back to the guest cache. Guests always use the
+ * cache. Empty texts are skipped.
+ *
+ * Returns `{ conversationId, stored, error? }` (backward compatible:
+ * `conversationId` keeps its previous meaning — the id to keep using,
+ * null for cache-only writes). `stored` says where the exchange
+ * actually landed — 'server', 'local' (device cache, with the
+ * sanitized server `error` when an authenticated write fell back) or
+ * 'none' (nothing persisted) — so the UI can show whether the history
+ * is on the account instead of failing silently.
  */
 export async function appendExchange({ sourcePath, authenticated, conversationId, userText, assistantText, citations, clientIds, userId = null } = {}) {
-  if (!sourcePath) return { conversationId: conversationId || null };
+  if (!sourcePath) return { conversationId: conversationId || null, stored: 'none' };
   const { userId: userClientId, assistantId: assistantClientId } = clientIdPair(clientIds);
   const exchange = [];
   if (String(userText || '').trim()) {
@@ -518,11 +622,12 @@ export async function appendExchange({ sourcePath, authenticated, conversationId
       citations: boundCitations(citations),
     });
   }
-  if (!exchange.length) return { conversationId: conversationId || null };
+  if (!exchange.length) return { conversationId: conversationId || null, stored: 'none' };
 
   if (authenticated) {
+    let targetId = conversationId || null;
+    let appendedCount = 0;
     try {
-      let targetId = conversationId || null;
       if (!targetId) {
         const created = await createConversation({
           title: conversationTitleFor(userText || assistantText),
@@ -537,18 +642,34 @@ export async function appendExchange({ sourcePath, authenticated, conversationId
       }
       for (const msg of exchange) {
         await appendMessage(targetId, { role: msg.role, body: msg.body, citations: msg.citations });
+        appendedCount += 1;
       }
-      return { conversationId: targetId };
-    } catch {
+      return { conversationId: targetId, stored: 'server' };
+    } catch (error) {
       // Legacy Go backend (405 on create/messages), expired session or
-      // network failure: keep the exchange on this device instead of
-      // losing it. The next turns retry the server path first.
-      appendToGuestCache(sourcePath, exchange, userId);
-      return { conversationId: conversationId || null };
+      // network failure: keep the not-yet-stored part of the exchange
+      // on this device instead of losing it (messages already appended
+      // stay on the server only, so a retry cannot duplicate them via
+      // the cache). The next turns retry the server path first.
+      const failure = sanitizeHistoryError(error);
+      try {
+        const entry = appendToGuestCache(sourcePath, exchange.slice(appendedCount), userId);
+        if (entry) {
+          return { conversationId: targetId || conversationId || null, stored: 'local', error: failure };
+        }
+      } catch {
+        // Cache write failed too: report the server failure below.
+      }
+      return { conversationId: targetId || conversationId || null, stored: 'none', error: failure };
     }
   }
-  appendToGuestCache(sourcePath, exchange, userId);
-  return { conversationId: null };
+  try {
+    const entry = appendToGuestCache(sourcePath, exchange, userId);
+    if (entry) return { conversationId: null, stored: 'local' };
+    return { conversationId: null, stored: 'none', error: 'Historique indisponible sur cet appareil.' };
+  } catch (error) {
+    return { conversationId: null, stored: 'none', error: sanitizeHistoryError(error) };
+  }
 }
 
 let flushInFlight = null;
@@ -591,12 +712,11 @@ async function flushGuestHistoryOnce(options = {}) {
       let targetId = null;
       try {
         const payload = await listConversationsRaw();
-        const items = (Array.isArray(payload?.items) ? payload.items : [])
-          .filter((item) => item && item.contextPath === path && item.id);
-        targetId = items.sort((a, b) => messageTime(b) - messageTime(a))[0]?.id || null;
+        targetId = historyEntriesFromPayload(payload, path)[0]?.id || null;
       } catch {
         targetId = null;
       }
+      const reusingExisting = Boolean(targetId);
       if (!targetId) {
         const firstUser = messages.find((msg) => msg.role === 'user') || messages[0];
         const created = await createConversation({
@@ -610,7 +730,22 @@ async function flushGuestHistoryOnce(options = {}) {
         error.status = 502;
         throw error;
       }
-      for (const msg of messages) {
+      // Repeated flushes must not duplicate turns already stored: when
+      // reusing a conversation, skip guest messages whose role + body
+      // prefix is already in its last 50 stored messages (best effort —
+      // server rows carry no clientId). A failed preload just appends
+      // everything; the appends below then fail or succeed on their own
+      // and a failed flush keeps its cache entry for a later retry.
+      let messagesToAppend = messages;
+      if (reusingExisting) {
+        try {
+          const detail = await loadConversationRaw(targetId);
+          messagesToAppend = withoutAlreadyStoredMessages(detail?.messages, messages);
+        } catch {
+          messagesToAppend = messages;
+        }
+      }
+      for (const msg of messagesToAppend) {
         await appendMessage(targetId, { role: msg.role, body: msg.body, citations: msg.citations });
       }
       delete map[path];

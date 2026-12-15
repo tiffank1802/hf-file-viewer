@@ -1334,6 +1334,25 @@ body.reader-open { overflow: hidden; }
 .reader-assistant-head small { color: var(--ink-faint); font-size: 0.54rem; }
 .reader-assistant-clear { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; padding: 5px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink-soft); font-size: 0.68rem; font-weight: 650; cursor: pointer; }
 .reader-assistant-clear:hover { border-color: rgba(187, 24, 53, 0.4); background: var(--red-pale); color: var(--red-dark); }
+.reader-assistant-clear.reader-history-toggle:hover { border-color: var(--line); background: var(--green-pale); color: var(--green-deep); }
+.reader-history-panel { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: auto; padding: 12px; background: var(--surface); }
+.reader-history-actions { display: flex; align-items: center; gap: 8px; }
+.reader-history-actions button { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--green-deep); color: #fff; font-size: 0.68rem; font-weight: 650; cursor: pointer; }
+.reader-history-actions button:last-child { margin-left: auto; border-color: var(--line); background: var(--surface); color: var(--ink-soft); }
+.reader-history-panel p { margin: 0; color: var(--ink-faint); font-size: 0.66rem; line-height: 1.5; }
+.reader-history-panel .reader-history-state { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.reader-history-state button { padding: 4px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--green-deep); font-size: 0.66rem; font-weight: 650; cursor: pointer; }
+.reader-history-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: hidden; }
+.reader-history-item > button { display: grid; gap: 3px; min-width: 0; padding: 9px 10px; border: 0; background: transparent; color: var(--ink); text-align: left; font: inherit; cursor: pointer; }
+.reader-history-item > button:first-child strong { overflow: hidden; color: var(--green-deep); font-size: 0.68rem; text-overflow: ellipsis; white-space: nowrap; }
+.reader-history-item > button:first-child small { color: var(--ink-faint); font-size: 0.6rem; line-height: 1.4; }
+.reader-history-item > button:first-child small:not(:last-child) { display: -webkit-box; overflow: hidden; color: var(--ink-soft); -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.reader-history-item > button:hover { background: var(--green-pale); }
+.reader-history-item > button[aria-current="true"] { background: var(--green-pale); }
+.reader-history-item > button:disabled { opacity: 0.55; cursor: default; }
+.reader-history-item .reader-history-delete { display: inline-flex; align-items: center; justify-content: center; padding: 5px 9px; border: 0; border-left: 1px solid var(--line); background: var(--surface); color: var(--ink-soft); font-size: 0.66rem; font-weight: 650; cursor: pointer; }
+.reader-history-item .reader-history-delete:hover { background: var(--red-pale); color: var(--red-dark); }
+.reader-history-badge { display: inline-flex; align-items: center; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: var(--green-pale); color: var(--green-deep); font-size: 0.58rem; font-weight: 750; letter-spacing: 0.03em; vertical-align: middle; }
 .reader-selection-card { margin: 9px 11px 0; padding: 9px 10px; border: 1px solid rgba(0, 122, 94, 0.16); border-radius: 10px; background: var(--green-pale); }
 .reader-selection-card > span { color: var(--green-deep); font-size: 0.54rem; font-weight: 800; text-transform: uppercase; }
 .reader-selection-card blockquote { display: -webkit-box; overflow: hidden; margin: 5px 0 0; color: var(--ink-soft); font-size: 0.62rem; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
@@ -2573,4 +2592,148 @@ rect.reader-pdf-shape { fill: rgba(255, 205, 48, .17); }
 @media (prefers-contrast: more) {
   .notes-element.is-selected, .notes-ink-selection { outline-style: solid; border-width: 3px; }
   .notes-toolbar, .notes-zoom-controls { border-width: 2px; }
+}
+
+/* Ribbon */
+.notes-ribbon {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  width: min(940px, calc(100% - 16px));
+  max-width: calc(100% - 16px);
+  max-height: 42vh;
+  overflow: hidden;
+  padding: 0;
+  border-radius: 18px;
+}
+.notes-ribbon-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: 6px 8px 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  scrollbar-width: thin;
+}
+.notes-ribbon-tab {
+  flex: 0 0 auto;
+  padding: 7px 12px 9px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.notes-ribbon-tab:hover { background: var(--green-pale); color: var(--green-deep); }
+.notes-ribbon-tab[aria-selected="true"] {
+  color: var(--green-deep);
+  border-bottom-color: var(--green);
+  background: var(--green-pale);
+}
+.notes-ribbon-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.notes-ribbon-groups {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  padding: 8px 6px 10px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.notes-ribbon-group {
+  flex: 1 0 168px;
+  min-width: 168px;
+  max-width: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 10px;
+  border-right: 1px solid var(--line);
+}
+.notes-ribbon-group:last-child { border-right: 0; }
+.notes-ribbon-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-align: left;
+  cursor: pointer;
+}
+.notes-ribbon-group-head:hover { color: var(--green-deep); }
+.notes-ribbon-group-head svg { flex: 0 0 auto; transition: transform 150ms ease; }
+.notes-ribbon-group-head[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.notes-ribbon-group-items {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 4px;
+}
+.notes-ribbon-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 0.74rem;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.notes-ribbon-item:hover:not(:disabled) { background: var(--green-pale); color: var(--green-deep); }
+.notes-ribbon-item[aria-pressed="true"] {
+  background: var(--green-pale);
+  color: var(--green-deep);
+  border-color: rgba(0, 122, 94, 0.35);
+  box-shadow: inset 0 0 0 1px rgba(0, 122, 94, 0.18);
+}
+.notes-ribbon-item:disabled { opacity: 0.45; cursor: default; }
+.notes-ribbon-item svg { flex: 0 0 auto; font-size: 1rem; }
+.notes-ribbon-item-glyph { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; }
+.notes-ribbon .notes-ribbon-palette {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  border-left: 0;
+}
+/* On desktop the find bar owns the top-centre slot; shift the ribbon
+   below it while searching so the two never overlap. On coarse
+   pointers the ribbon docks at the bottom, clear of the find bar. */
+@media (min-width: 861px) and (pointer: fine) {
+  .notes-ribbon.is-find-open { top: calc(66px + env(safe-area-inset-top, 0px)); }
+}
+@media (pointer: coarse) {
+  .notes-ribbon-tab { min-height: 44px; }
+  .notes-ribbon-group-head { min-height: 44px; }
+  .notes-ribbon-item { min-width: 44px; min-height: 44px; }
+}
+@media (max-width: 640px) {
+  .notes-ribbon { width: calc(100% - 12px); max-height: 38vh; }
+  .notes-ribbon-group { flex-basis: 148px; min-width: 148px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .notes-ribbon-group-head svg { transition: none; }
 }

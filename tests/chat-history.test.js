@@ -16,13 +16,18 @@ import {
   conversationTitleFor,
   deleteHistoryForDocument,
   flushGuestHistory,
+  guestHistoryEntryFor,
   guestHistoryFor,
+  historyEntriesFromPayload,
+  historyTime,
   loadHistoryForDocument,
   parseStoredCitations,
   pruneGuestHistory,
   readGuestHistory,
+  sanitizeHistoryError,
   serializeCitationsForStorage,
   toReaderMessages,
+  withoutAlreadyStoredMessages,
   writeGuestHistory,
 } from '../src/services/chatHistory.js';
 
@@ -122,6 +127,122 @@ test('toReaderMessages maps server rows to the ReaderAssistant shape (text)', ()
   assert.deepEqual(toReaderMessages('nope'), []);
 });
 
+test('toReaderMessages stringifies stored ids and synthesises missing ones by position', () => {
+  const messages = toReaderMessages([
+    { id: 42, role: 'user', text: 'Numérique' },
+    { id: '', role: 'assistant', body: 'Vide' },
+    { role: 'user', content: 'Absent' },
+    null,
+    'pas un objet',
+  ]);
+  assert.deepEqual(messages.map((m) => m.id), ['42', 'stored-1', 'stored-2']);
+  assert.deepEqual(messages.map((m) => m.text), ['Numérique', 'Vide', 'Absent']);
+});
+
+test('historyEntriesFromPayload filters by document, sorts newest first (incl. D1 timestamps), caps at 20', () => {
+  const payload = {
+    ok: true,
+    items: [
+      { id: 'other', contextPath: 'GM/autre.pdf', title: 'Autre', updatedAt: '2026-01-05T00:00:00Z' },
+      { id: 'older', contextPath: 'GM/cours.pdf', title: 'Ancienne', preview: '…', updatedAt: '2026-01-01T00:00:00Z' },
+      // D1 CURRENT_TIMESTAMP shape (space separator, no zone).
+      { id: 'newer', contextPath: 'GM/cours.pdf', title: 'Récente', preview: 'Dernier échange', updatedAt: '2026-01-02 10:00:00' },
+      { id: '', contextPath: 'GM/cours.pdf', title: 'Sans id', updatedAt: '2026-01-06T00:00:00Z' },
+      null,
+    ],
+  };
+  const entries = historyEntriesFromPayload(payload, 'GM/cours.pdf');
+  assert.deepEqual(entries.map((e) => e.id), ['newer', 'older']);
+  assert.deepEqual(entries[0], {
+    id: 'newer',
+    title: 'Récente',
+    preview: 'Dernier échange',
+    updatedAt: '2026-01-02 10:00:00',
+  });
+
+  // A missing title falls back to the preview, then to a generic label.
+  const untitled = historyEntriesFromPayload({
+    items: [
+      { id: 'a', contextPath: 'GM/cours.pdf', preview: 'Aperçu seul', updatedAt: '2026-01-02T00:00:00Z' },
+      { id: 'b', contextPath: 'GM/cours.pdf', updatedAt: '2026-01-01T00:00:00Z' },
+    ],
+  }, 'GM/cours.pdf');
+  assert.equal(untitled[0].title, 'Aperçu seul');
+  assert.equal(untitled[1].title, 'Conversation sans titre');
+  assert.equal(untitled[1].preview, '');
+
+  // Cap and degenerate inputs.
+  const many = {
+    items: Array.from({ length: 25 }, (_, i) => ({
+      id: `c-${i}`, contextPath: 'GM/cours.pdf', updatedAt: `2026-01-${String(i + 1).padStart(2, '0')}T00:00:00Z`,
+    })),
+  };
+  const capped = historyEntriesFromPayload(many, 'GM/cours.pdf');
+  assert.equal(capped.length, 20);
+  assert.equal(capped[0].id, 'c-24', 'newest survives the cap');
+  assert.deepEqual(historyEntriesFromPayload(null, 'GM/cours.pdf'), []);
+  assert.deepEqual(historyEntriesFromPayload({ items: 'nope' }, 'GM/cours.pdf'), []);
+  assert.deepEqual(historyEntriesFromPayload(payload, ''), []);
+
+  // historyTime handles both shapes plus numbers.
+  assert.ok(historyTime('2026-01-02 10:00:00') > historyTime('2026-01-01T00:00:00Z'));
+  assert.equal(historyTime(1234), 1234);
+  assert.equal(historyTime('illisible'), 0);
+});
+
+test('sanitizeHistoryError collapses control characters, clips at 200 runes and falls back', () => {
+  assert.equal(sanitizeHistoryError(new Error('  refusé\n\tmaintenant  ')), 'refusé maintenant');
+  assert.equal(sanitizeHistoryError(null), 'Historique indisponible.');
+  assert.equal(sanitizeHistoryError(new Error('')), 'Historique indisponible.');
+  const long = sanitizeHistoryError(new Error('é'.repeat(300)));
+  assert.equal(Array.from(long).length, 200);
+});
+
+test('withoutAlreadyStoredMessages skips role+body-prefix matches in the last 50 stored, with multiset counts', () => {
+  const stored = [
+    { role: 'user', body: 'Question ?', seq: 0 },
+    { role: 'assistant', body: 'Réponse [S1].', seq: 1 },
+  ];
+  const guest = [
+    { role: 'user', body: 'Question ?', clientId: 'u1' },
+    { role: 'assistant', body: 'Réponse [S1].', clientId: 'a1' },
+    { role: 'user', body: 'Nouvelle question', clientId: 'u2' },
+  ];
+  assert.deepEqual(withoutAlreadyStoredMessages(stored, guest).map((m) => m.clientId), ['u2']);
+
+  // Same body under another role is a different message.
+  assert.equal(withoutAlreadyStoredMessages(stored, [{ role: 'assistant', body: 'Question ?' }]).length, 1);
+  // Whitespace differences do not matter.
+  assert.equal(withoutAlreadyStoredMessages(stored, [{ role: 'user', body: 'Question   ?\n' }]).length, 0);
+  // One stored copy absorbs only one identical guest repeat.
+  assert.equal(withoutAlreadyStoredMessages(
+    [{ role: 'user', body: 'Encore' }],
+    [{ role: 'user', body: 'Encore' }, { role: 'user', body: 'Encore' }],
+  ).length, 1);
+  // Matches older than the last 50 stored messages no longer dedupe.
+  const longStored = [
+    { role: 'user', body: 'Ancienne question' },
+    ...Array.from({ length: 50 }, (_, i) => ({ role: 'user', body: `remplissage ${i}` })),
+  ];
+  assert.equal(withoutAlreadyStoredMessages(longStored, [{ role: 'user', body: 'Ancienne question' }]).length, 1);
+  // No stored history: everything passes through untouched.
+  assert.deepEqual(withoutAlreadyStoredMessages(null, guest), guest);
+});
+
+test('guestHistoryEntryFor exposes the single local entry (or null)', async () => {
+  assert.equal(guestHistoryEntryFor('GM/cours.pdf'), null);
+  await appendExchange({
+    sourcePath: 'GM/cours.pdf',
+    authenticated: false,
+    userText: 'Question ?',
+    assistantText: 'Réponse.',
+    clientIds: { userId: 'u-entry', assistantId: 'a-entry' },
+  });
+  const entry = guestHistoryEntryFor('GM/cours.pdf');
+  assert.ok(entry.updatedAt > 0);
+  assert.deepEqual(entry.messages.map((m) => m.body), ['Question ?', 'Réponse.']);
+});
+
 test('conversationTitleFor clips at 80 runes without splitting surrogates', () => {
   assert.equal(conversationTitleFor('  Bonjour   le\n monde  '), 'Bonjour le monde');
   assert.equal(conversationTitleFor(''), '');
@@ -136,7 +257,7 @@ test('conversationTitleFor clips at 80 runes without splitting surrogates', () =
 
 test('guest cache round-trips through storage and clears per path', async () => {
   const path = 'GM/cours.pdf';
-  const { conversationId } = await appendExchange({
+  const { conversationId, stored } = await appendExchange({
     sourcePath: path,
     authenticated: false,
     userText: 'Que vaut l’énergie cinétique ?',
@@ -145,6 +266,7 @@ test('guest cache round-trips through storage and clears per path', async () => 
     clientIds: { userId: 'reader-user-1', assistantId: 'reader-assistant-2' },
   });
   assert.equal(conversationId, null);
+  assert.equal(stored, 'local', 'a guest exchange reports device-cache storage');
   assert.ok(storage.store.has(GUEST_HISTORY_KEY));
 
   const restored = await loadHistoryForDocument({ sourcePath: path, authenticated: false });
@@ -305,6 +427,7 @@ test('any server failure on load falls back to the guest cache', async () => {
     assert.equal(restored.source, 'local', `status ${status}`);
     assert.equal(restored.messages.length, 2);
     assert.equal(restored.messages[0].text, 'Question hors ligne');
+    assert.equal(restored.error, 'refused', `status ${status}: the fallback keeps the sanitized server error`);
   }
 
   // Network failure falls back the same way.
@@ -329,6 +452,8 @@ test('appendExchange falls back to the guest cache on a 405 legacy backend', asy
     clientIds: { userId: 'u-405', assistantId: 'a-405' },
   });
   assert.equal(result.conversationId, null);
+  assert.equal(result.stored, 'local', 'a 405 fallback reports device-cache storage, not silent success');
+  assert.equal(result.error, 'Method Not Allowed');
   assert.ok(calls.some((call) => call.options.method === 'POST'), 'the server was tried first');
   const cached = guestHistoryFor('GM/cours.pdf');
   assert.deepEqual(cached.map((m) => m.body), ['Question ?', 'Réponse.']);
@@ -345,6 +470,46 @@ test('appendExchange falls back to the guest cache on a 405 legacy backend', asy
     clientIds: { userId: 'u-405', assistantId: 'a-405' },
   });
   assert.equal(guestHistoryFor('GM/cours.pdf').length, 2);
+});
+
+test('appendExchange reports stored:server on a successful authenticated write, stored:none when empty', async () => {
+  stubFetch((url, options) => {
+    if (options.method === 'POST' && url.endsWith('/api/chat/conversations')) {
+      return { status: 201, payload: { ok: true, conversation: { id: 'conv-server' } } };
+    }
+    if (options.method === 'POST' && url.includes('/messages')) {
+      return { status: 201, payload: { ok: true, message: { id: 'm-new' } } };
+    }
+    return { status: 404, payload: {} };
+  });
+
+  const result = await appendExchange({
+    sourcePath: 'GM/cours.pdf',
+    authenticated: true,
+    conversationId: null,
+    userText: 'Question ?',
+    assistantText: 'Réponse.',
+    citations: [CITATION],
+    clientIds: { userId: 'u-server', assistantId: 'a-server' },
+  });
+  assert.equal(result.conversationId, 'conv-server');
+  assert.equal(result.stored, 'server');
+  assert.equal(result.error, undefined);
+  assert.deepEqual(guestHistoryFor('GM/cours.pdf'), [], 'nothing is duplicated into the device cache');
+
+  const empty = await appendExchange({
+    sourcePath: 'GM/cours.pdf',
+    authenticated: true,
+    conversationId: 'conv-server',
+    userText: '   ',
+    assistantText: '',
+  });
+  assert.equal(empty.conversationId, 'conv-server');
+  assert.equal(empty.stored, 'none');
+  assert.deepEqual(await appendExchange({ sourcePath: 'GM/cours.pdf', authenticated: false }), {
+    conversationId: null,
+    stored: 'none',
+  });
 });
 
 test('flushGuestHistory pushes guest entries to the account and clears them', async () => {
@@ -423,6 +588,63 @@ test('flushGuestHistory reuses the existing conversation for a path', async () =
   assert.equal(appendedTo.length, 2);
   assert.ok(appendedTo.every((url) => url.includes('/api/chat/conversations/existing-conv/messages')));
   assert.deepEqual(readGuestHistory(), {});
+});
+
+test('flushGuestHistory skips guest messages already stored in the reused conversation', async () => {
+  await appendExchange({
+    sourcePath: 'GM/cours.pdf',
+    authenticated: false,
+    userText: 'Question déjà synchronisée ?',
+    assistantText: 'Réponse déjà synchronisée',
+    clientIds: { userId: 'u-dup', assistantId: 'a-dup' },
+  });
+  await appendExchange({
+    sourcePath: 'GM/cours.pdf',
+    authenticated: false,
+    userText: 'Question vraiment nouvelle',
+    assistantText: 'Nouvelle réponse',
+    clientIds: { userId: 'u-dup-2', assistantId: 'a-dup-2' },
+  });
+
+  const appendedBodies = [];
+  stubFetch((url, options) => {
+    if (options.method === 'POST' && url.includes('/messages')) {
+      appendedBodies.push(JSON.parse(options.body).body);
+      return { status: 201, payload: { ok: true, message: { id: 'm-new' } } };
+    }
+    if (options.method === 'POST' && url.endsWith('/api/chat/conversations')) {
+      return { status: 201, payload: { ok: true, conversation: { id: 'should-not-be-created' } } };
+    }
+    if (url.endsWith('/api/chat/conversations/existing-conv')) {
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          conversationId: 'existing-conv',
+          messages: [
+            { id: 'm1', role: 'user', body: 'Question déjà synchronisée ?', sources: '' },
+            { id: 'm2', role: 'assistant', body: 'Réponse déjà synchronisée', sources: '' },
+          ],
+        },
+      };
+    }
+    if (url.endsWith('/api/chat/conversations')) {
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          items: [{ id: 'existing-conv', contextPath: 'GM/cours.pdf', updatedAt: '2026-01-02T10:00:00Z' }],
+        },
+      };
+    }
+    return { status: 404, payload: {} };
+  });
+
+  const result = await flushGuestHistory();
+  assert.deepEqual(result.flushedPaths, ['GM/cours.pdf']);
+  assert.deepEqual(appendedBodies, ['Question vraiment nouvelle', 'Nouvelle réponse'],
+    'only the not-yet-stored exchange is appended; no duplicates from a repeated flush');
+  assert.deepEqual(readGuestHistory(), {}, 'the cache entry is still cleared on success');
 });
 
 test('flushGuestHistory keeps entries when the server refuses', async () => {

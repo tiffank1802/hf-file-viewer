@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { FiArrowUp, FiLoader, FiMessageCircle, FiRefreshCw, FiTrash2, FiX } from 'react-icons/fi';
+import { FiArrowUp, FiClock, FiLoader, FiMessageCircle, FiRefreshCw, FiTrash2, FiX } from 'react-icons/fi';
 import CitationLink from '../components/CitationLink';
 import { useAuth } from '../hooks/useAuth';
 import {
@@ -15,9 +15,11 @@ import {
   deleteHistoryForDocument,
   flushGuestHistory,
   loadHistoryForDocument,
+  sanitizeHistoryError,
 } from '../services/chatHistory';
 import { CHAT_SURFACE, streamStudyChat } from '../services/studyStream';
 import { AssistantMessageBody } from './markdownText';
+import ReaderHistoryPanel from './ReaderHistoryPanel';
 import { emitReaderMetric } from './readerMetrics';
 import { newlyStreamedCitations } from './streamCitations';
 
@@ -53,6 +55,13 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
   const [attachedAnchor, setAttachedAnchor] = useState(null);
   const [following, setFollowing] = useState(true);
   const [confirmClear, setConfirmClear] = useState(false);
+  // Where the visible history actually lives: 'server' (account),
+  // 'local' (this device only), 'error' (unavailable, see historyError)
+  // or 'empty' (nothing shown yet). Surfaced as a compact header status
+  // so a silent server fallback is visible to the reader.
+  const [historyState, setHistoryState] = useState('empty');
+  const [historyError, setHistoryError] = useState(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const logRef = useRef(null);
   const inputRef = useRef(null);
   const abortRef = useRef(null);
@@ -165,16 +174,37 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
         citations: finalCitations || [],
         clientIds: { userId: exchange.userId, assistantId: exchange.assistantId },
         userId: auth.user?.id || auth.user?.$id || null,
-      }).then(({ conversationId }) => {
-        if (conversationId && sourcePathRef.current === exchange.sourcePath
-          && exchange.generation === clearGenerationRef.current) {
+      }).then((result) => {
+        const { conversationId, stored, error } = result || {};
+        const stillCurrent = sourcePathRef.current === exchange.sourcePath
+          && exchange.generation === clearGenerationRef.current;
+        if (conversationId && stillCurrent) {
           conversationIdRef.current = conversationId;
         }
-        return { conversationId };
-      }).catch(() => {
+        if (stillCurrent) {
+          // Surface where the exchange landed instead of failing
+          // silently into the device cache.
+          if (stored === 'server') {
+            setHistoryState('server');
+            setHistoryError(null);
+          } else if (stored === 'local') {
+            setHistoryState('local');
+            setHistoryError(error ? sanitizeHistoryError(error) : null);
+          } else if (stored === 'none') {
+            setHistoryState('error');
+            setHistoryError(sanitizeHistoryError(error || 'Historique indisponible.'));
+          }
+        }
+        return result;
+      }).catch((error) => {
         // appendExchange already falls back to the guest cache when the
         // server refuses; a cache failure must never break the exchange.
-        return { conversationId: null };
+        if (sourcePathRef.current === exchange.sourcePath
+          && exchange.generation === clearGenerationRef.current) {
+          setHistoryState('error');
+          setHistoryError(sanitizeHistoryError(error));
+        }
+        return { conversationId: null, stored: 'none' };
       });
       appendInFlightRef.current = appendPromise;
       void appendPromise.finally(() => {
@@ -318,6 +348,27 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
     messagesRef.current = messages;
   }, [messages]);
 
+  // Map a loadHistoryForDocument result onto the header status: a
+  // server failure that still restored the device cache shows 'local'
+  // with the sanitized reason as the status title; with no cache to
+  // show it becomes 'error' ("Historique indisponible").
+  const applyRestoredHistoryState = useCallback((restored) => {
+    if (!restored) return;
+    if (restored.source === 'server') {
+      setHistoryState('server');
+      setHistoryError(null);
+    } else if (restored.error) {
+      setHistoryError(sanitizeHistoryError(restored.error));
+      setHistoryState(restored.messages?.length ? 'local' : 'error');
+    } else if (restored.source === 'local') {
+      setHistoryState('local');
+      setHistoryError(null);
+    } else {
+      setHistoryState('empty');
+      setHistoryError(null);
+    }
+  }, []);
+
   // Restore this document's history (account conversation, or the
   // device cache when signed out / the server refuses) whenever the
   // document or auth state changes. The token and abort guard any
@@ -328,7 +379,12 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
     if (!sourcePath) return undefined;
     const token = historyLoadTokenRef.current + 1;
     historyLoadTokenRef.current = token;
+    // A document (or auth) change starts a fresh history context: drop
+    // the previous conversation id and status, and close the panel.
     conversationIdRef.current = null;
+    setHistoryState('empty');
+    setHistoryError(null);
+    setHistoryOpen(false);
     setConfirmClear(false);
     if (clearConfirmTimerRef.current) {
       clearTimeout(clearConfirmTimerRef.current);
@@ -339,6 +395,7 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
       .then((restored) => {
         if (controller.signal.aborted || historyLoadTokenRef.current !== token) return;
         if (restored.conversationId) conversationIdRef.current = restored.conversationId;
+        applyRestoredHistoryState(restored);
         if (!restored.messages?.length) return;
         setMessages((current) => (current.length ? current : restored.messages));
       })
@@ -346,7 +403,7 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
         // History is best-effort: the live conversation still works.
       });
     return () => controller.abort();
-  }, [sourcePath, authenticated]);
+  }, [sourcePath, authenticated, applyRestoredHistoryState]);
 
   // Guest -> authenticated transition (including mounting already
   // signed in): flush the device cache to the account once. Flushed
@@ -368,18 +425,21 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
       const flushedId = pathAtFlush ? flushed.conversationsByPath?.[pathAtFlush] : null;
       if (flushedId && sourcePathRef.current === pathAtFlush) {
         conversationIdRef.current = flushedId;
+        setHistoryState('server');
+        setHistoryError(null);
       }
       if (!pathAtFlush || messagesRef.current.length) return;
       const restored = await loadHistoryForDocument({ sourcePath: pathAtFlush, authenticated: true })
         .catch(() => null);
       if (cancelled || !restored || sourcePathRef.current !== pathAtFlush) return;
       if (restored.conversationId) conversationIdRef.current = restored.conversationId;
+      applyRestoredHistoryState(restored);
       if (restored.messages?.length) {
         setMessages((current) => (current.length ? current : restored.messages));
       }
     })();
     return () => { cancelled = true; };
-  }, [authenticated, sourcePath, auth.user]);
+  }, [authenticated, sourcePath, auth.user, applyRestoredHistoryState]);
 
   // A selection action is delivered as an event, not pulled through a timer.
   // The anchor survives sending because it stays the active session anchor.
@@ -434,6 +494,9 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
     const conversationId = conversationIdRef.current;
     conversationIdRef.current = null;
     setMessages([]);
+    setHistoryState('empty');
+    setHistoryError(null);
+    setHistoryOpen(false);
     const sourcePathAtClear = document?.sourcePath || '';
     const inFlight = appendInFlightRef.current;
     void (async () => {
@@ -453,6 +516,49 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
     })().catch(() => {});
   };
 
+  // History panel: selecting a past conversation replaces the log and
+  // adopts its id (or the device cache for guests); a new conversation
+  // clears both so the next exchange starts a fresh thread. Switching
+  // threads bumps the clear generation so an exchange still in flight
+  // cannot persist into the thread the reader just left/entered.
+  const selectHistoryConversation = ({ conversationId, messages: restoredMessages, source }) => {
+    clearGenerationRef.current += 1;
+    conversationIdRef.current = conversationId || null;
+    setMessages(restoredMessages || []);
+    setHistoryState(source === 'server' ? 'server' : source === 'local' ? 'local' : 'empty');
+    setHistoryError(null);
+    setHistoryOpen(false);
+  };
+
+  const startNewHistoryConversation = () => {
+    clearGenerationRef.current += 1;
+    conversationIdRef.current = null;
+    setMessages([]);
+    setHistoryState('empty');
+    setHistoryError(null);
+    setHistoryOpen(false);
+  };
+
+  // The panel already removed the entry from its list; when the
+  // deleted conversation is the one on screen, clear the log too so
+  // the next exchange does not append to a deleted id.
+  const handleHistoryConversationDeleted = (deletedId) => {
+    if (!deletedId || deletedId !== conversationIdRef.current) return;
+    clearGenerationRef.current += 1;
+    conversationIdRef.current = null;
+    setMessages([]);
+    setHistoryState('empty');
+    setHistoryError(null);
+  };
+
+  const historyStatusLabel = historyState === 'server'
+    ? 'Historique enregistré'
+    : historyState === 'local'
+      ? 'Sur cet appareil'
+      : historyState === 'error'
+        ? 'Historique indisponible'
+        : '';
+
   return (
     <aside id="reader-assistant-panel" className="reader-assistant" hidden={!open} aria-label="Assistant du document">
       <header className="reader-assistant-head">
@@ -460,6 +566,9 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
         <span>
           <strong>Assistant du document</strong>
           <small>{scopeLabel(scope, ready, pdfMode)}</small>
+          {historyStatusLabel && (
+            <small title={historyError || undefined}>{historyStatusLabel}</small>
+          )}
         </span>
         {messages.length > 0 && (
           <button
@@ -472,6 +581,16 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
             {confirmClear ? <span>Confirmer ?</span> : <FiTrash2 aria-hidden="true" />}
           </button>
         )}
+        <button
+          type="button"
+          className="reader-assistant-clear reader-history-toggle"
+          onClick={() => setHistoryOpen((current) => !current)}
+          aria-expanded={historyOpen}
+          aria-label="Historique des conversations"
+          title="Historique des conversations"
+        >
+          <FiClock aria-hidden="true" />
+        </button>
         <button type="button" className="reader-dock-tab" onClick={onShowNotes}>Notes</button>
         <button type="button" className="reader-panel-close" onClick={onClose} aria-label="Fermer l’assistant">
           <FiX aria-hidden="true" />
@@ -491,6 +610,17 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
           <blockquote>{anchorForComposer.quote}</blockquote>
         </div>}
       </div>
+      {historyOpen ? (
+        <ReaderHistoryPanel
+          sourcePath={sourcePath}
+          authenticated={authenticated}
+          currentConversationId={conversationIdRef.current}
+          onClose={() => setHistoryOpen(false)}
+          onSelectConversation={selectHistoryConversation}
+          onNewConversation={startNewHistoryConversation}
+          onConversationDeleted={handleHistoryConversationDeleted}
+        />
+      ) : (
       <div className="reader-assistant-log" ref={logRef} onScroll={(event) => {
         const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
         setFollowing(scrollHeight - scrollTop - clientHeight < 48);
@@ -546,6 +676,7 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
           </article>
         ))}
       </div>
+      )}
       <div className="reader-assistant-compose">
         {!following && <button type="button" className="reader-assistant-retry reader-jump-latest" onClick={() => setFollowing(true)}>Derniers messages</button>}
         <form

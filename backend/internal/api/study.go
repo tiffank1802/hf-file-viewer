@@ -472,6 +472,8 @@ Réponds uniquement à partir des preuves fournies pour toute affirmation propre
 - Si les preuves sont insuffisantes, dis précisément ce qui manque.
 - Pour un résumé, couvre les sections représentées, distingue les idées essentielles, définitions, méthodes, formules, tableaux et limites.
 - N'affirme pas avoir lu tout le document si la couverture annoncée est représentative ou partielle.
+- Si la question commence par le nom du document, ce document est bien la cible de la question.
+- Pour une question générale qui ne porte pas sur le document, réponds avec tes connaissances générales, sans inventer de citation : [Sn] ne désigne que les preuves fournies.
 
 Réponds en français, en markdown clair, avec des titres et des listes quand cela aide l'étude.`
 
