@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { adaptLibraryMessage } from '../src/library/chatMarkdown.js';
+import { adaptLibraryMessage, documentsNotReferencedInText } from '../src/library/chatMarkdown.js';
 import { parseMarkdownBlocks } from '../src/reader/markdownParse.js';
 
 const text = (value) => ({ type: 'text', value });
@@ -50,6 +50,24 @@ test('adapted library answers parse strong and lists as markdown blocks', () => 
     { type: 'paragraph', inline: [{ type: 'strong', children: [text('gras')] }] },
     { type: 'list', ordered: false, items: [item('un'), item('deux')] },
   ]);
+});
+
+test('documentsNotReferencedInText drops cards already cited as chips', () => {
+  const documents = [
+    { path: 'GM/3A GM/S5/Ing.Vir/Notes.pdf' },
+    { path: 'GM/3A GM/S5/Transmission/Cours.pdf' },
+    { path: '' },
+  ];
+  assert.deepEqual(
+    documentsNotReferencedInText(documents, 'Voir [[file:GM/3A GM/S5/Ing.Vir/Notes.pdf]]').map((doc) => doc.path),
+    ['GM/3A GM/S5/Transmission/Cours.pdf', ''],
+  );
+  assert.deepEqual(
+    documentsNotReferencedInText(documents, 'Cours.pdf est aussi ici').map((doc) => doc.path),
+    ['GM/3A GM/S5/Ing.Vir/Notes.pdf', ''],
+  );
+  assert.equal(documentsNotReferencedInText(documents, '').length, 3);
+  assert.deepEqual(documentsNotReferencedInText(null, 'x'), []);
 });
 
 test('citation markers stay plain text after parsing (renderer owns chips)', () => {

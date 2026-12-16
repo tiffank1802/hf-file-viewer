@@ -699,11 +699,13 @@ function libraryClientIds() {
  * the device cache under the same path. Returns appendExchange's
  * `{ conversationId, stored, error? }`.
  */
-export function appendLibraryExchange({ authenticated, userText, assistantText, citations, userId } = {}) {
+export function appendLibraryExchange({ authenticated, userText, assistantText, citations, userId, conversationId = null } = {}) {
   return appendExchange({
     sourcePath: LIBRARY_CONTEXT_PATH,
     authenticated,
-    conversationId: null,
+    // Reuse the session's D1 conversation across turns: passing null
+    // creates a new conversation for every message.
+    conversationId,
     userText,
     assistantText,
     citations,

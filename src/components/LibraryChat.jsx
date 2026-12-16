@@ -6,7 +6,7 @@ import { CHAT_SURFACE, streamStudyChat } from '../services/studyStream';
 import { useAuth } from '../hooks/useAuth';
 import { parseD1Timestamp } from '../reader/historyEntries';
 import { AssistantMessageBody } from '../reader/markdownText';
-import { adaptLibraryMessage } from '../library/chatMarkdown';
+import { adaptLibraryMessage, documentsNotReferencedInText } from '../library/chatMarkdown';
 import { getFileKind, normalizeBucketItem, parentPath } from '../utils/files';
 import CitationLink from './CitationLink';
 
@@ -77,6 +77,9 @@ export default function LibraryChat({
     }
   });
   const conversationRef = useRef('');
+  // D1 conversation for this session (separate from the Go/Appwrite id):
+  // reused across turns so one conversation = one history entry.
+  const d1ConversationRef = useRef(null);
   const inputRef = useRef(null);
   const logRef = useRef(null);
   const followRef = useRef(true);
@@ -113,6 +116,7 @@ export default function LibraryChat({
     setActiveDocument(item);
     setScopeStatus(null);
     setConversationId('');
+    d1ConversationRef.current = null;
     setMessages([]);
     setHistoryNote('');
     setPane('chat');
@@ -125,6 +129,7 @@ export default function LibraryChat({
     followLatest();
     setMessages([]);
     setConversationId('');
+    d1ConversationRef.current = null;
     setConversations([]);
     setHistoryNote('');
     setPane('chat');
@@ -214,6 +219,7 @@ export default function LibraryChat({
     followLatest();
     clearStoredSession(userId);
     setConversationId('');
+    d1ConversationRef.current = null;
     setMessages([]);
     setHistoryNote('');
     setScopeStatus(null);
@@ -365,7 +371,9 @@ export default function LibraryChat({
                 assistantText,
                 citations: result.citations,
                 userId: authorId,
+                conversationId: d1ConversationRef.current,
               });
+              if (appended.conversationId) d1ConversationRef.current = appended.conversationId;
               if (appended.stored === 'server') setHistoryVersion((version) => version + 1);
               if (!saveError) {
                 setHistoryNote('');
@@ -629,13 +637,7 @@ export default function LibraryChat({
                     ))}
                   </div>
                 )}
-                {message.documents?.length > 0 && (
-                  <div className="library-chat-docs">
-                    {message.documents.map((doc) => (
-                      <DocumentCard key={doc.path} doc={doc} onOpen={openDocument} />
-                    ))}
-                  </div>
-                )}
+                <ExtraDocuments message={message} onOpen={openDocument} />
                 {message.engine && !message.pending && (
                   <p className="library-chat-engine">
                     {message.engine === 'local'
@@ -799,6 +801,20 @@ function messagesFromPayload(list) {
     text: item.text || item.body || item.content || '',
     documents: Array.isArray(item.documents) ? item.documents : [],
   }));
+}
+
+// Documents cards for files the answer text did not already reference as
+// inline file chips (no duplicate listing of the same document).
+function ExtraDocuments({ message, onOpen }) {
+  const docs = documentsNotReferencedInText(message?.documents, message?.text);
+  if (!docs.length) return null;
+  return (
+    <div className="library-chat-docs">
+      {docs.map((doc) => (
+        <DocumentCard key={doc.path} doc={doc} onOpen={onOpen} />
+      ))}
+    </div>
+  );
 }
 
 function DocumentCard({ doc, onOpen }) {

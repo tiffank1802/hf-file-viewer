@@ -127,6 +127,20 @@ export default function App() {
     if (canOpenStructuredReader(item.path)) openReader(item);
     else openFile(item);
   }, [openFile, openReader]);
+  // Markdown file chips (md-file) ask the app to open a document instead of
+  // doing a full page load, which lands on the home page inside native
+  // WebViews. The event is cancelable: handling it suppresses the href.
+  useEffect(() => {
+    const onOpenDocument = (event) => {
+      const path = event.detail?.path;
+      if (!path) return;
+      event.preventDefault();
+      openRecoItem({ path });
+    };
+    window.addEventListener('enise-open-document', onOpenDocument);
+    return () => window.removeEventListener('enise-open-document', onOpenDocument);
+  }, [openRecoItem]);
+
   const closeReader = useCallback(() => {
     setReaderFile(null);
     if (readerOpenedHere.current) {

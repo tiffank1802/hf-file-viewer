@@ -2155,6 +2155,12 @@ rect.reader-pdf-shape { fill: rgba(255, 205, 48, .17); }
 :root[data-theme="dark"] .sidebar-links button.active { background: var(--green); color: #0c1713; }
 
 :root[data-theme="dark"] .user-menu { background: var(--surface); border-color: var(--line); }
+/* The "Plus" menu kept its light surface in dark mode, hiding its items. */
+:root[data-theme="dark"] .header-more-button { border-color: var(--line); background: var(--surface); color: var(--ink-soft); }
+:root[data-theme="dark"] .header-more-button:hover { background: var(--accent-surface); color: var(--accent-on-surface); }
+:root[data-theme="dark"] .header-more-menu { border-color: var(--line); background: #10241c; backdrop-filter: none; -webkit-backdrop-filter: none; }
+:root[data-theme="dark"] .header-more-item { color: var(--ink); }
+:root[data-theme="dark"] .header-more-item:hover { background: var(--accent-surface); color: var(--accent-on-surface); }
 :root[data-theme="dark"] .user-menu button:hover { background: var(--green-pale); color: var(--green-dark); }
 :root[data-theme="dark"] .user-chip-avatar { background: var(--green); color: #0c1713; }
 

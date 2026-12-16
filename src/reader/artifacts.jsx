@@ -17,8 +17,19 @@ export function FileReference({ path, label }) {
   const segments = safePath.split('/').filter((segment) => segment !== '' && segment !== '.');
   const basename = segments.length > 0 ? segments[segments.length - 1] : safePath;
   const dirname = segments.slice(0, -1).slice(-2).join('/');
+  // Prefer the app's own SPA navigation (it knows how to route a document);
+  // the plain href stays as the no-JS / unhandled fallback.
+  const openInApp = (event) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+    const handled = !window.dispatchEvent(new CustomEvent('enise-open-document', {
+      detail: { path: safePath },
+      cancelable: true,
+    }));
+    if (handled) event.preventDefault();
+  };
   return (
-    <a className="md-file" href={`/read?path=${encodeURIComponent(safePath)}`} title={safePath}>
+    <a className="md-file" href={`/read?path=${encodeURIComponent(safePath)}`} title={safePath} onClick={openInApp}>
       <span className="md-file-icon"><FileTypeIcon kind={getFileKind(safePath)} size={20} /></span>
       <span className="md-file-name">{label || basename}</span>
       <span className="md-file-dir">{dirname}</span>
