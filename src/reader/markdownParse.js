@@ -1,11 +1,14 @@
 // Pure, dependency-free parser for a deliberately small Markdown subset.
 //
 // Supported blocks: ATX headings (# to ###), paragraphs, unordered and
-// ordered lists, fenced code, blockquotes, and thematic breaks.
+// ordered lists, fenced code, blockquotes, thematic breaks, and artifact
+// fences (```chart / ```svg / ```html, see parseMarkdownBlocks).
 // Supported inline tokens: strong (**/__), emphasis (*/_), code spans,
-// links, and hard line breaks. Nested emphasis inside strong (and the
-// reverse) is handled for one level of type alternation; deeper or
-// same-type nesting degrades gracefully instead of failing.
+// links, hard line breaks, and file references ({type:'file'} from an
+// explicit [[file:path]] marker, a bucket-file link destination, or a
+// conservative bare-path match inside plain text). Nested emphasis inside
+// strong (and the reverse) is handled for one level of type alternation;
+// deeper or same-type nesting degrades gracefully instead of failing.
 // Unclosed markers are kept as literal text. Citation markers such as
 // [S1] are intentionally NOT parsed here; the renderer layer owns them.
 //
@@ -38,20 +41,327 @@ export function isSafeMarkdownUrl(url) {
   return false;
 }
 
+// ---------------------------------------------------------------------------
+// File references, chart specs, and SVG sanitizing (pure helpers shared by
+// the tokenizer below and the artifacts renderer in artifacts.jsx).
+// ---------------------------------------------------------------------------
+
+const KNOWN_FILE_EXTENSIONS = new Set([
+  'pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx',
+  'odt', 'ods', 'odp', 'csv', 'txt', 'md', 'html', 'htm',
+  'epub', 'zip', 'png', 'jpg', 'jpeg', 'svg', 'json', 'tex', 'adoc',
+]);
+
+const MAX_FILE_PATH_RUNES = 1024;
+
+function hasControlOrSentinel(value) {
+  for (const char of value) {
+    const code = char.codePointAt(0);
+    if (code < 0x20 || code === 0x7f) return true;
+    // Private-use sentinel chars (citation swapping in the renderer).
+    if (code >= 0xe000 && code <= 0xf8ff) return true;
+  }
+  return false;
+}
+
+function hasDotDotSegment(path) {
+  return path.split('/').some((segment) => segment === '..');
+}
+
+// Shared safety floor for every file path shape: non-empty, bounded,
+// no backslash / control / sentinel characters, no `..` segment.
+function isUsableFilePath(path) {
+  return typeof path === 'string'
+    && path !== ''
+    && Array.from(path).length <= MAX_FILE_PATH_RUNES
+    && !path.includes('\\')
+    && !hasControlOrSentinel(path)
+    && !hasDotDotSegment(path);
+}
+
+function hasKnownFileExtension(path) {
+  const last = path.split('/').pop() || '';
+  const dot = last.lastIndexOf('.');
+  if (dot <= 0 || dot === last.length - 1) return false;
+  return KNOWN_FILE_EXTENSIONS.has(last.slice(dot + 1).toLowerCase());
+}
+
+// Returns the bucket path for a link destination that targets a file in
+// the bucket, or null when the destination is not such a target (the
+// caller then falls back to the ordinary safe-link / literal handling).
+function bucketFilePathFromUrl(url) {
+  if (typeof url !== 'string' || url === '' || url.includes('\\') || hasControlOrSentinel(url)) {
+    return null;
+  }
+  if (url.startsWith('/api/file?path=') || url.startsWith('/read?path=')) {
+    try {
+      const query = url.slice(url.indexOf('?') + 1).split('#', 1)[0];
+      const path = new URLSearchParams(query).get('path');
+      return path && isUsableFilePath(path) ? path : null;
+    } catch {
+      return null;
+    }
+  }
+  // Relative bucket paths only: root-relative destinations stay ordinary
+  // links, and any scheme (https:, mailto:, ...) stays out of this branch.
+  if (url.startsWith('/') || url.includes('?') || url.includes('#')) return null;
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(url)) return null;
+  if (!isUsableFilePath(url) || !hasKnownFileExtension(url)) return null;
+  return url;
+}
+
+function isValidBareFilePath(path) {
+  if (!isUsableFilePath(path)) return false;
+  const segments = path.split('/');
+  if (segments.length < 2) return false;
+  for (const segment of segments) {
+    const runes = Array.from(segment).length;
+    if (runes < 1 || runes > 120 || segment === '.' || segment === '..') return false;
+  }
+  const last = segments[segments.length - 1];
+  return last.lastIndexOf('.') > 0;
+}
+
+function isBarePathBoundary(char) {
+  return char !== undefined
+    && (/\s/.test(char) || char === '(' || char === '[' || char === '«' || char === '"' || char === "'" || char === '’');
+}
+
+// Split a plain-text run into text/file tokens. A candidate must start at
+// the run start or right after a boundary character (space, (, [, «, ",
+// ') — or right after a single leading '/' that itself follows such a
+// boundary (the slash is consumed, not part of the path). The boundary
+// rule is what keeps bare URLs (https://host/dir/file.pdf) and the inside
+// of longer words from being detected. Rejected candidates are skipped
+// wholesale: every sub-path inside the same run inherits the same invalid
+// context, so advancing to the candidate end is both safe and efficient.
+function splitBareFilePaths(value) {
+  if (!value) return [];
+  if (!value.includes('/')) return [{ type: 'text', value }];
+  const pattern = /(?:[\p{L}\p{N}_.\-~%+@]{1,120}\/)+[\p{L}\p{N}_.\-~%+@]{1,120}\.(?:pdf|docx|doc|pptx|ppt|xlsx|xls|odt|ods|odp|csv|txt|md|html|htm|epub|zip|png|jpe?g|svg|json|tex|adoc)(?![\p{L}\p{N}_])/giu;
+  const tokens = [];
+  let cursor = 0;
+  let match;
+  while ((match = pattern.exec(value)) !== null) {
+    const path = match[0];
+    const start = match.index;
+    const end = start + path.length;
+    let effectiveStart = start;
+    let boundaryOk = false;
+    if (start === 0) {
+      boundaryOk = true;
+    } else {
+      const previous = value[start - 1];
+      if (isBarePathBoundary(previous)) {
+        boundaryOk = true;
+      } else if (previous === '/') {
+        if (start - 1 === 0 || isBarePathBoundary(value[start - 2])) {
+          boundaryOk = true;
+          effectiveStart = start - 1;
+        }
+      }
+    }
+    if (!boundaryOk || !isValidBareFilePath(path)) {
+      pattern.lastIndex = end;
+      continue;
+    }
+    if (effectiveStart > cursor) tokens.push({ type: 'text', value: value.slice(cursor, effectiveStart) });
+    tokens.push({ type: 'file', path });
+    cursor = end;
+  }
+  if (cursor < value.length) tokens.push({ type: 'text', value: value.slice(cursor) });
+  return tokens.length > 0 ? tokens : [{ type: 'text', value }];
+}
+
+function parseFileMarkerAt(text, start) {
+  if (text.slice(start, start + 7).toLowerCase() !== '[[file:') return null;
+  const close = text.indexOf(']]', start + 7);
+  if (close === -1) return null;
+  const path = text.slice(start + 7, close).trim();
+  return {
+    path: path && isUsableFilePath(path) ? path : null,
+    end: close + 2,
+  };
+}
+
+const CHART_TYPES = new Set(['bar', 'line', 'pie']);
+
+/**
+ * Validate a chart artifact body (JSON text). Returns
+ * { ok: true, spec: { type, data: [{label, value}] } } with the type
+ * defaulted to 'bar', or { ok: false, error } when the JSON is invalid,
+ * the shape is wrong, or a point is not {label: string, value: finite
+ * number >= 0} within 1..12 points.
+ */
+export function parseChartSpec(code) {
+  let parsed;
+  try {
+    parsed = JSON.parse(typeof code === 'string' ? code : JSON.stringify(code ?? null));
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : 'Invalid chart JSON' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'Chart spec must be an object' };
+  }
+  const typeValue = parsed.type ?? 'bar';
+  if (typeof typeValue !== 'string') {
+    return { ok: false, error: 'Chart type must be bar, line or pie' };
+  }
+  const type = typeValue.trim().toLowerCase();
+  if (!CHART_TYPES.has(type)) {
+    return { ok: false, error: 'Chart type must be bar, line or pie' };
+  }
+  if (!Array.isArray(parsed.data) || parsed.data.length < 1 || parsed.data.length > 12) {
+    return { ok: false, error: 'Chart data must contain 1 to 12 points' };
+  }
+  const data = [];
+  for (const point of parsed.data) {
+    if (!point || typeof point !== 'object' || Array.isArray(point)
+      || typeof point.label !== 'string'
+      || typeof point.value !== 'number' || !Number.isFinite(point.value) || point.value < 0) {
+      return { ok: false, error: 'Each chart point needs a string label and a finite non-negative value' };
+    }
+    data.push({ label: point.label, value: point.value });
+  }
+  return { ok: true, spec: { type, data } };
+}
+
+// SVG sanitizing allowlists. Tags are matched on the lowercased local
+// name; attributes are matched on their exact (case-sensitive) name.
+const SVG_ALLOWED_TAGS = new Set([
+  'svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline',
+  'polygon', 'text', 'tspan', 'title', 'desc', 'defs',
+  'lineargradient', 'radialgradient', 'stop',
+]);
+
+const SVG_ALLOWED_ATTRIBUTES = new Set([
+  'd', 'fill', 'fill-opacity', 'stroke', 'stroke-width', 'stroke-opacity',
+  'stroke-linecap', 'stroke-linejoin', 'x', 'y', 'x1', 'y1', 'x2', 'y2',
+  'cx', 'cy', 'r', 'rx', 'ry', 'width', 'height', 'points', 'transform',
+  'viewBox', 'opacity', 'font-size', 'font-family', 'text-anchor',
+  'dominant-baseline', 'stop-color', 'stop-opacity', 'offset',
+  'gradientUnits', 'id', 'href', 'xlink:href',
+]);
+
+function removeSvgAttribute(element, attribute) {
+  if (attribute.namespaceURI && attribute.localName) {
+    element.removeAttributeNS(attribute.namespaceURI, attribute.localName);
+  } else {
+    element.removeAttribute(attribute.name);
+  }
+}
+
+function sanitizeSvgElement(element) {
+  for (const attribute of Array.from(element.attributes || [])) {
+    const name = attribute.name;
+    const value = attribute.value ?? '';
+    if (name.toLowerCase().startsWith('on')) {
+      removeSvgAttribute(element, attribute);
+      continue;
+    }
+    if (name === 'href' || name === 'xlink:href') {
+      // Internal fragment references only (#grad, #shape, ...).
+      if (!value.startsWith('#')) removeSvgAttribute(element, attribute);
+      continue;
+    }
+    if (name === 'id') {
+      if (!/^[A-Za-z0-9_-]{1,40}$/.test(value)) removeSvgAttribute(element, attribute);
+      continue;
+    }
+    if (!SVG_ALLOWED_ATTRIBUTES.has(name)) {
+      removeSvgAttribute(element, attribute);
+      continue;
+    }
+    // url(...) paints are only safe for internal references: url(#id).
+    if (/url\(/i.test(value) && !/^url\(\s*['"]?#[A-Za-z0-9_-]+['"]?\s*\)$/i.test(value.trim())) {
+      removeSvgAttribute(element, attribute);
+    }
+  }
+  for (const child of Array.from(element.childNodes)) {
+    if (child.nodeType === 1) {
+      const tag = (child.localName || child.tagName || '').toLowerCase();
+      if (!SVG_ALLOWED_TAGS.has(tag)) {
+        // Disallowed element: drop it together with its whole subtree.
+        child.remove();
+      } else {
+        sanitizeSvgElement(child);
+      }
+    } else if (child.nodeType !== 3) {
+      // Comments, processing instructions, CDATA, ... are dropped;
+      // plain text nodes (inside text/tspan/title/desc) are kept.
+      child.remove();
+    }
+  }
+}
+
+/**
+ * Sanitize an SVG document string against the tag/attribute allowlists
+ * above. Fails closed: without DOMParser/XMLSerializer (e.g. Node), on
+ * unparsable input, or when the root element is not <svg>, the result is
+ * { ok: false } and callers render the original code as plain text.
+ */
+export function sanitizeSvgMarkup(code) {
+  if (typeof DOMParser === 'undefined' || typeof XMLSerializer === 'undefined') {
+    return { ok: false };
+  }
+  const source = String(code ?? '');
+  if (!source.trim()) return { ok: false };
+  try {
+    const document = new DOMParser().parseFromString(source, 'image/svg+xml');
+    const root = document.documentElement;
+    if (!root || (root.localName || '').toLowerCase() !== 'svg') return { ok: false };
+    if (document.getElementsByTagName('parsererror').length > 0) return { ok: false };
+    sanitizeSvgElement(root);
+    if (!root.getAttribute('xmlns')) {
+      root.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    }
+    const svg = new XMLSerializer().serializeToString(root);
+    return svg ? { ok: true, svg } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export function tokenizeInline(text) {
   return tokenizeInternal(String(text ?? ''), { allowStrong: true, allowEmphasis: true, depth: 0 });
 }
 
 function tokenizeInternal(text, { allowStrong, allowEmphasis, depth }) {
   const tokens = [];
-  let buffer = '';
+  // Plain text is buffered in segments: literal link/marker source is
+  // kept out of bare-path detection (allowBare: false) while still
+  // merging with neighbouring text into a single text token on flush.
+  let bufferParts = [];
   let i = 0;
 
+  const appendBuffer = (value, allowBare = true) => {
+    if (!value) return;
+    const last = bufferParts[bufferParts.length - 1];
+    if (last && last.allowBare === allowBare) last.value += value;
+    else bufferParts.push({ value, allowBare });
+  };
+
   const flush = () => {
-    if (buffer) {
-      tokens.push({ type: 'text', value: buffer });
-      buffer = '';
+    if (bufferParts.length === 0) return;
+    const flushed = [];
+    const pushText = (value) => {
+      if (!value) return;
+      const last = flushed[flushed.length - 1];
+      if (last?.type === 'text') last.value += value;
+      else flushed.push({ type: 'text', value });
+    };
+    for (const part of bufferParts) {
+      if (!part.allowBare) {
+        pushText(part.value);
+        continue;
+      }
+      for (const token of splitBareFilePaths(part.value)) {
+        if (token.type === 'text') pushText(token.value);
+        else flushed.push(token);
+      }
     }
+    tokens.push(...flushed);
+    bufferParts = [];
   };
 
   while (i < text.length) {
@@ -67,6 +377,7 @@ function tokenizeInternal(text, { allowStrong, allowEmphasis, depth }) {
     }
 
     // Inline code: `code` and ``code`` spans keep their content literal.
+    // Bare paths are never detected inside them (they are not text tokens).
     if (char === '`') {
       if (text.startsWith('``', i)) {
         const end = text.indexOf('``', i + 2);
@@ -77,7 +388,7 @@ function tokenizeInternal(text, { allowStrong, allowEmphasis, depth }) {
           i = end + 2;
           continue;
         }
-        buffer += '``';
+        appendBuffer('``');
         i += 2;
         continue;
       }
@@ -89,7 +400,7 @@ function tokenizeInternal(text, { allowStrong, allowEmphasis, depth }) {
         i = end + 1;
         continue;
       }
-      buffer += char;
+      appendBuffer(char);
       i += 1;
       continue;
     }
@@ -113,7 +424,7 @@ function tokenizeInternal(text, { allowStrong, allowEmphasis, depth }) {
         i = end + 2;
         continue;
       }
-      buffer += strongMarker;
+      appendBuffer(strongMarker);
       i += 2;
       continue;
     }
@@ -133,25 +444,47 @@ function tokenizeInternal(text, { allowStrong, allowEmphasis, depth }) {
       }
     }
 
-    // Links: [label](url). Unsafe destinations stay as the literal source.
+    // File markers [[file:path]] and links [label](url). A bucket-file
+    // destination becomes a file token; any other safe destination stays
+    // a link; unsafe destinations stay as the literal source (kept out
+    // of bare-path detection so a path inside one is never re-detected).
     if (char === '[') {
+      const fileMarker = parseFileMarkerAt(text, i);
+      if (fileMarker) {
+        if (fileMarker.path !== null) {
+          flush();
+          tokens.push({ type: 'file', path: fileMarker.path });
+        } else {
+          appendBuffer(text.slice(i, fileMarker.end), false);
+        }
+        i = fileMarker.end;
+        continue;
+      }
       const link = parseLinkAt(text, i);
       if (link) {
-        if (link.label !== '' && isSafeMarkdownUrl(link.url)) {
-          flush();
-          tokens.push({ type: 'link', label: link.label, url: link.url });
+        if (link.label !== '') {
+          const filePath = bucketFilePathFromUrl(link.url);
+          if (filePath !== null) {
+            flush();
+            tokens.push({ type: 'file', path: filePath, label: link.label });
+          } else if (isSafeMarkdownUrl(link.url)) {
+            flush();
+            tokens.push({ type: 'link', label: link.label, url: link.url });
+          } else {
+            appendBuffer(text.slice(i, link.end), false);
+          }
         } else {
-          buffer += text.slice(i, link.end);
+          appendBuffer(text.slice(i, link.end), false);
         }
         i = link.end;
         continue;
       }
-      buffer += char;
+      appendBuffer(char);
       i += 1;
       continue;
     }
 
-    buffer += char;
+    appendBuffer(char);
     i += 1;
   }
 
@@ -208,6 +541,25 @@ function parseLinkAt(text, start) {
 function matchFence(line) {
   return /^\s*```/.test(line);
 }
+
+// Split a fence info string into its first word (lowercased) and the
+// remaining title text, clipped to 80 runes. The first word decides
+// whether the fence is an artifact (chart/svg/html) or plain code.
+function parseFenceInfo(line) {
+  const match = line.match(/^\s*```+\s*(.*?)\s*$/);
+  if (!match) return { kind: '', title: '' };
+  const info = match[1].trim();
+  if (!info) return { kind: '', title: '' };
+  const firstSpace = info.search(/\s/);
+  const firstWord = firstSpace === -1 ? info : info.slice(0, firstSpace);
+  const rest = firstSpace === -1 ? '' : info.slice(firstSpace + 1).trim();
+  return {
+    kind: firstWord.toLowerCase(),
+    title: Array.from(rest).slice(0, 80).join(''),
+  };
+}
+
+const ARTIFACT_FENCE_KINDS = new Set(['chart', 'svg', 'html']);
 
 function matchHeading(line) {
   const match = line.match(/^\s{0,3}(#{1,3})(?!#)(?:\s+(.*?)\s*|\s*)$/);
@@ -269,8 +621,12 @@ export function parseMarkdownBlocks(text) {
       continue;
     }
 
-    // Fenced code: content is literal, no inline parsing inside.
+    // Fenced code: content is literal, no inline parsing inside. When
+    // the info string's first word (lowercased) is chart/svg/html, the
+    // fence becomes an artifact block instead; every other fence keeps
+    // the plain code block shape.
     if (matchFence(line)) {
+      const fenceInfo = parseFenceInfo(line);
       i += 1;
       const codeLines = [];
       while (i < lines.length && !matchFence(lines[i])) {
@@ -278,7 +634,12 @@ export function parseMarkdownBlocks(text) {
         i += 1;
       }
       if (i < lines.length) i += 1; // closing fence
-      blocks.push({ type: 'code', text: codeLines.join('\n') });
+      const code = codeLines.join('\n');
+      if (ARTIFACT_FENCE_KINDS.has(fenceInfo.kind)) {
+        blocks.push({ type: 'artifact', kind: fenceInfo.kind, title: fenceInfo.title, code });
+      } else {
+        blocks.push({ type: 'code', text: code });
+      }
       continue;
     }
 

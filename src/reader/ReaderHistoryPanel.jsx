@@ -1,31 +1,34 @@
 import { useEffect, useRef, useState } from 'react';
 import { FiLoader, FiPlus, FiTrash2, FiX } from 'react-icons/fi';
 import {
-  conversationTitleFor,
   deleteConversation,
   guestHistoryEntryFor,
-  historyEntriesFromPayload,
-  historyTime,
   listConversationsRaw,
-  loadConversationRaw,
   sanitizeHistoryError,
-  toReaderMessages,
 } from '../services/chatHistory';
+import {
+  formatHistoryDate,
+  historyEntriesForAssistant,
+  loadHistoryEntry,
+} from './historyEntries';
 
-// Past conversations for the current document. The component is only
-// mounted while the panel is open, so the account list (or the device
-// cache entry) is loaded lazily on open, never on reader mount.
-// Authenticated readers get the account conversations whose
-// contextPath is this document (newest first, via
-// historyEntriesFromPayload); selecting one loads its stored messages
-// through toReaderMessages and replaces the assistant log. Guests get
-// their single device-cache entry, read-only. All dynamic text is
-// rendered as React text (never HTML), so stored titles/previews
-// cannot inject markup.
+// Past conversations for the current document. ReaderAssistant
+// normally pre-fetches the entries for its inline strip and passes
+// them in via the `entries` prop; without it this panel loads lazily
+// on open, never on reader mount. Authenticated readers get the
+// account conversations whose contextPath is this document (newest
+// first); selecting one loads its stored messages and replaces the
+// assistant log. Guests get their single device-cache entry,
+// read-only. All dynamic text is rendered as React text (never
+// HTML), so stored titles/previews cannot inject markup.
 export default function ReaderHistoryPanel({
   sourcePath,
   authenticated = false,
   currentConversationId = null,
+  // Entries pre-fetched by ReaderAssistant for its inline strip. When
+  // provided (even empty), the panel skips its own lazy fetch — the
+  // parent's single list call feeds both surfaces.
+  entries: externalEntries = null,
   onClose,
   onSelectConversation,
   onNewConversation,
@@ -46,26 +49,22 @@ export default function ReaderHistoryPanel({
 
   useEffect(() => {
     let cancelled = false;
+    // Parent-provided entries (ReaderAssistant strip fetch): no fetch
+    // here. Deletes still work — the parent filters its own list via
+    // onConversationDeleted and the new array flows back in.
+    if (Array.isArray(externalEntries)) {
+      setEntries(externalEntries);
+      setStatus('ready');
+      setErrorMessage('');
+      return undefined;
+    }
     if (!sourcePath) {
       setEntries([]);
       setStatus('ready');
       return undefined;
     }
     if (!authenticated) {
-      const local = guestHistoryEntryFor(sourcePath);
-      if (!local || !local.messages.length) {
-        setEntries([]);
-      } else {
-        const firstUser = local.messages.find((msg) => msg.role === 'user') || local.messages[0];
-        const last = local.messages.at(-1);
-        setEntries([{
-          id: null,
-          local: true,
-          title: conversationTitleFor(firstUser?.body ?? firstUser?.text ?? '') || 'Conversation sur cet appareil',
-          preview: clipPreview(last?.body ?? last?.text ?? ''),
-          updatedAt: local.updatedAt || last?.createdAt || 0,
-        }]);
-      }
+      setEntries(historyEntriesForAssistant(null, sourcePath, guestHistoryEntryFor(sourcePath), 20));
       setStatus('ready');
       return undefined;
     }
@@ -75,7 +74,7 @@ export default function ReaderHistoryPanel({
     listConversationsRaw(controller.signal)
       .then((payload) => {
         if (cancelled) return;
-        setEntries(historyEntriesFromPayload(payload, sourcePath));
+        setEntries(historyEntriesForAssistant(payload, sourcePath, null, 20));
         setStatus('ready');
       })
       .catch((error) => {
@@ -88,28 +87,14 @@ export default function ReaderHistoryPanel({
       cancelled = true;
       controller.abort();
     };
-  }, [authenticated, reloadTick, sourcePath]);
+  }, [authenticated, externalEntries, reloadTick, sourcePath]);
 
   const selectEntry = async (entry) => {
     if (loadingId) return;
     setActionError('');
-    if (entry.local) {
-      const local = guestHistoryEntryFor(sourcePath);
-      onSelectConversation?.({
-        conversationId: null,
-        messages: toReaderMessages(local?.messages || []),
-        source: 'local',
-      });
-      return;
-    }
-    setLoadingId(entry.id);
+    setLoadingId(entry.id || 'local');
     try {
-      const detail = await loadConversationRaw(entry.id);
-      onSelectConversation?.({
-        conversationId: detail?.conversationId || entry.id,
-        messages: toReaderMessages(detail?.messages),
-        source: 'server',
-      });
+      onSelectConversation?.(await loadHistoryEntry(entry, sourcePath));
     } catch (error) {
       setActionError(sanitizeHistoryError(error));
     } finally {
@@ -175,7 +160,7 @@ export default function ReaderHistoryPanel({
           <button
             type="button"
             onClick={() => void selectEntry(entry)}
-            disabled={loadingId === entry.id}
+            disabled={loadingId === (entry.id || 'local')}
             aria-current={entry.id && entry.id === currentConversationId ? 'true' : undefined}
           >
             <strong>{entry.title || 'Conversation sans titre'}</strong>
@@ -183,7 +168,7 @@ export default function ReaderHistoryPanel({
             <small>
               {formatHistoryDate(entry.updatedAt)}
               {entry.local && <span className="reader-history-badge">Sur cet appareil</span>}
-              {loadingId === entry.id && ' · Chargement…'}
+              {loadingId === (entry.id || 'local') && ' · Chargement…'}
             </small>
           </button>
           {authenticated && !entry.local && (
@@ -201,24 +186,4 @@ export default function ReaderHistoryPanel({
       ))}
     </section>
   );
-}
-
-function clipPreview(value) {
-  return Array.from(String(value || '').replace(/\s+/g, ' ').trim()).slice(0, 160).join('');
-}
-
-function formatHistoryDate(value) {
-  const at = historyTime(value);
-  if (!at) return '';
-  try {
-    return new Intl.DateTimeFormat('fr-FR', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(at));
-  } catch {
-    return '';
-  }
 }

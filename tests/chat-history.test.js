@@ -30,6 +30,11 @@ import {
   withoutAlreadyStoredMessages,
   writeGuestHistory,
 } from '../src/services/chatHistory.js';
+import {
+  formatHistoryDate,
+  historyEntriesForAssistant,
+  parseD1Timestamp,
+} from '../src/reader/historyEntries.js';
 
 function memoryStorage() {
   const store = new Map();
@@ -188,6 +193,90 @@ test('historyEntriesFromPayload filters by document, sorts newest first (incl. D
   assert.ok(historyTime('2026-01-02 10:00:00') > historyTime('2026-01-01T00:00:00Z'));
   assert.equal(historyTime(1234), 1234);
   assert.equal(historyTime('illisible'), 0);
+});
+
+test('parseD1Timestamp reads SQLite UTC, ISO, epochs and rejects junk as NaN', () => {
+  // SQLite CURRENT_TIMESTAMP shape is UTC without a zone designator.
+  assert.equal(parseD1Timestamp('2026-01-02 10:00:00'), Date.parse('2026-01-02T10:00:00Z'));
+  assert.equal(parseD1Timestamp('2026-01-02 10:00'), Date.parse('2026-01-02T10:00:00Z'));
+  assert.equal(parseD1Timestamp('2026-01-02T10:00:00Z'), Date.parse('2026-01-02T10:00:00Z'));
+  assert.equal(parseD1Timestamp(1234), 1234);
+  assert.equal(parseD1Timestamp(new Date(5000)), 5000);
+  assert.ok(Number.isNaN(parseD1Timestamp('')));
+  assert.ok(Number.isNaN(parseD1Timestamp(null)));
+  assert.ok(Number.isNaN(parseD1Timestamp('illisible')));
+  // Ordering across shapes: the D1 row is newer than the ISO row before it.
+  assert.ok(parseD1Timestamp('2026-01-02 10:00:00') > parseD1Timestamp('2026-01-01T00:00:00Z'));
+  assert.equal(formatHistoryDate('illisible'), '');
+  assert.equal(formatHistoryDate(0), '');
+  assert.ok(formatHistoryDate('2026-01-02 10:00:00').length > 0);
+});
+
+test('historyEntriesForAssistant filters by document path and caps at 5, newest first', () => {
+  const items = Array.from({ length: 7 }, (_, i) => ({
+    id: `c-${i}`,
+    contextPath: 'GM/cours.pdf',
+    title: `Conversation ${i}`,
+    // Mix ISO and D1 shapes; day i keeps the order unambiguous.
+    updatedAt: i % 2 ? `2026-01-0${i + 1} 10:00:00` : `2026-01-0${i + 1}T10:00:00Z`,
+  }));
+  const payload = {
+    items: [
+      { id: 'other', contextPath: 'GM/autre.pdf', title: 'Autre', updatedAt: '2026-02-01T00:00:00Z' },
+      ...items,
+      { id: '', contextPath: 'GM/cours.pdf', updatedAt: '2026-03-01T00:00:00Z' },
+    ],
+  };
+  const entries = historyEntriesForAssistant(payload, 'GM/cours.pdf', null);
+  assert.equal(entries.length, 5, 'strip cap');
+  assert.deepEqual(entries.map((e) => e.id), ['c-6', 'c-5', 'c-4', 'c-3', 'c-2']);
+  assert.ok(entries.every((e) => !e.local), 'server entries carry no local badge');
+  // An explicit larger limit (the full panel) keeps up to 20.
+  assert.equal(historyEntriesForAssistant(payload, 'GM/cours.pdf', null, 20).length, 7);
+  // A { conversations } alias payload is normalised the same way.
+  assert.equal(historyEntriesForAssistant({ conversations: payload.items }, 'GM/cours.pdf', null).length, 5);
+  assert.deepEqual(historyEntriesForAssistant(null, 'GM/cours.pdf', null), []);
+  assert.deepEqual(historyEntriesForAssistant(payload, '', null), []);
+});
+
+test('historyEntriesForAssistant badges the device entry and converts raw guest entries', () => {
+  // Already-shaped local entry (the panel shape).
+  const shaped = historyEntriesForAssistant({ items: [] }, 'GM/cours.pdf', {
+    id: null,
+    local: true,
+    title: 'Question locale',
+    preview: 'Réponse locale',
+    updatedAt: '2026-01-03 09:00:00',
+  });
+  assert.equal(shaped.length, 1);
+  assert.equal(shaped[0].local, true, 'local badge flag');
+  assert.equal(shaped[0].title, 'Question locale');
+
+  // Raw guestHistoryEntryFor shape ({ updatedAt, messages }).
+  const raw = historyEntriesForAssistant(null, 'GM/cours.pdf', {
+    updatedAt: 1700000000000,
+    messages: [
+      { role: 'user', body: 'Première question ?', createdAt: 1699999999000 },
+      { role: 'assistant', body: 'Première réponse.', createdAt: 1700000000000 },
+    ],
+  });
+  assert.equal(raw.length, 1);
+  assert.equal(raw[0].local, true);
+  assert.equal(raw[0].title, 'Première question ?');
+  assert.equal(raw[0].preview, 'Première réponse.');
+
+  // An empty raw guest entry contributes nothing.
+  assert.deepEqual(historyEntriesForAssistant(null, 'GM/cours.pdf', { messages: [] }), []);
+
+  // Merged ordering: a newer local entry sorts ahead of older server ones.
+  const merged = historyEntriesForAssistant({
+    items: [{ id: 'srv', contextPath: 'GM/cours.pdf', title: 'Serveur', updatedAt: '2026-01-01T00:00:00Z' }],
+  }, 'GM/cours.pdf', {
+    id: null, local: true, title: 'Locale récente', preview: '', updatedAt: '2026-01-05 08:00:00',
+  });
+  assert.deepEqual(merged.map((e) => e.title), ['Locale récente', 'Serveur']);
+  assert.equal(merged[0].local, true);
+  assert.ok(!merged[1].local);
 });
 
 test('sanitizeHistoryError collapses control characters, clips at 200 runes and falls back', () => {

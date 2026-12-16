@@ -3,6 +3,7 @@ import { FiArrowDown, FiBookOpen, FiMessageCircle, FiSend, FiX } from 'react-ico
 import { catalogHint, fetchChatStatus, listConversations, loadConversation } from '../services/chat';
 import { CHAT_SURFACE, streamStudyChat } from '../services/studyStream';
 import { useAuth } from '../hooks/useAuth';
+import { parseD1Timestamp } from '../reader/historyEntries';
 import { getFileKind, normalizeBucketItem, parentPath } from '../utils/files';
 import CitationLink from './CitationLink';
 
@@ -178,7 +179,13 @@ export default function LibraryChat({
           setHistoryNote(payload.error || 'Contacte l’administrateur pour vérifier le stockage des conversations.');
           return;
         }
-        const items = Array.isArray(payload.items) ? payload.items : [];
+        // Both backends name the list `items` (Worker/D1 and Go);
+        // accept a `conversations` alias from any proxy that renames it.
+        const items = Array.isArray(payload.items)
+          ? payload.items
+          : Array.isArray(payload.conversations)
+            ? payload.conversations
+            : [];
         setConversations(items);
       })
       .catch((error) => {
@@ -728,7 +735,9 @@ function sessionGroups(items) {
     { label: 'Plus tôt', items: [] },
   ];
   for (const item of items) {
-    const at = item.updatedAt ? Date.parse(item.updatedAt) : NaN;
+    // D1 `updatedAt` is SQLite UTC ("YYYY-MM-DD HH:MM:SS"): parse it
+    // explicitly instead of relying on engine-specific Date.parse.
+    const at = parseD1Timestamp(item.updatedAt);
     if (Number.isNaN(at)) groups[0].items.push(item);
     else if (at >= startToday) groups[0].items.push(item);
     else if (at >= startYesterday) groups[1].items.push(item);
@@ -739,16 +748,18 @@ function sessionGroups(items) {
 }
 
 function formatChatDate(value) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(date);
+  const at = parseD1Timestamp(value);
+  if (Number.isNaN(at)) return '';
+  return new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(at));
 }
 
 function messagesFromPayload(list) {
   return (Array.isArray(list) ? list : []).map((item, index) => ({
     id: item.id || `stored-${index}`,
     role: item.role === 'assistant' ? 'assistant' : 'user',
-    text: item.text || '',
+    // Go rows call it `text`; the D1 contract calls it `body` (the
+    // Worker emits both aliases, this keeps either restore readable).
+    text: item.text || item.body || item.content || '',
     documents: Array.isArray(item.documents) ? item.documents : [],
   }));
 }

@@ -14,10 +14,13 @@ import {
   appendExchange,
   deleteHistoryForDocument,
   flushGuestHistory,
+  guestHistoryEntryFor,
+  listConversationsRaw,
   loadHistoryForDocument,
   sanitizeHistoryError,
 } from '../services/chatHistory';
 import { CHAT_SURFACE, streamStudyChat } from '../services/studyStream';
+import { formatHistoryDate, historyEntriesForAssistant, loadHistoryEntry } from './historyEntries';
 import { AssistantMessageBody } from './markdownText';
 import ReaderHistoryPanel from './ReaderHistoryPanel';
 import { emitReaderMetric } from './readerMetrics';
@@ -26,6 +29,11 @@ import { newlyStreamedCitations } from './streamCitations';
 // Document-scope presets (summary tab, whole-block fallback) keep their
 // intent on submit instead of collapsing to the generic 'explain'.
 const DOCUMENT_PRESET_INTENTS = new Set(['summary', 'explain-block']);
+
+// History entries kept for this document: the inline strip shows the
+// first 5, the full panel receives all 20 (its historical cap).
+const HISTORY_STRIP_LIMIT = 5;
+const HISTORY_PANEL_LIMIT = 20;
 
 const ReaderAssistant = forwardRef(function ReaderAssistant({
   document,
@@ -62,6 +70,13 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
   const [historyState, setHistoryState] = useState('empty');
   const [historyError, setHistoryError] = useState(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // Entries for the inline history strip (and, passed through, the
+  // full panel): fetched once per document/auth change below. The
+  // refresh tick re-fetches after starting a new conversation so a
+  // just-persisted thread appears when the log is emptied again.
+  const [historyEntries, setHistoryEntries] = useState([]);
+  const [historyEntriesRefresh, setHistoryEntriesRefresh] = useState(0);
+  const [stripLoadingId, setStripLoadingId] = useState(null);
   const logRef = useRef(null);
   const inputRef = useRef(null);
   const abortRef = useRef(null);
@@ -405,6 +420,43 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
     return () => controller.abort();
   }, [sourcePath, authenticated, applyRestoredHistoryState]);
 
+  // Inline history strip entries: one list fetch per document/auth
+  // change (abort-guarded), shared with the full panel via the
+  // `entries` prop so opening the panel adds no second fetch. The
+  // restore effect above also lists conversations to pick the latest
+  // thread's messages — that call returns messages, not the list, so
+  // it cannot feed the strip; the duplication is one list request.
+  // A failed list still shows the device-cache entry, if any.
+  useEffect(() => {
+    if (!sourcePath) {
+      setHistoryEntries([]);
+      return undefined;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    const localEntry = () => guestHistoryEntryFor(sourcePath);
+    if (!authenticated) {
+      setHistoryEntries(historyEntriesForAssistant(null, sourcePath, localEntry(), HISTORY_PANEL_LIMIT));
+      return () => {
+        cancelled = true;
+        controller.abort();
+      };
+    }
+    listConversationsRaw(controller.signal)
+      .then((payload) => {
+        if (cancelled || controller.signal.aborted) return;
+        setHistoryEntries(historyEntriesForAssistant(payload, sourcePath, localEntry(), HISTORY_PANEL_LIMIT));
+      })
+      .catch((error) => {
+        if (cancelled || controller.signal.aborted || error?.name === 'AbortError') return;
+        setHistoryEntries(historyEntriesForAssistant(null, sourcePath, localEntry(), HISTORY_PANEL_LIMIT));
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [authenticated, sourcePath, historyEntriesRefresh]);
+
   // Guest -> authenticated transition (including mounting already
   // signed in): flush the device cache to the account once. Flushed
   // turns are already on screen when they came from the cache, so only
@@ -497,6 +549,9 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
     setHistoryState('empty');
     setHistoryError(null);
     setHistoryOpen(false);
+    // Empty the strip immediately: a refetch now could race the
+    // delete below and resurrect the just-cleared conversation.
+    setHistoryEntries([]);
     const sourcePathAtClear = document?.sourcePath || '';
     const inFlight = appendInFlightRef.current;
     void (async () => {
@@ -537,18 +592,39 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
     setHistoryState('empty');
     setHistoryError(null);
     setHistoryOpen(false);
+    // The log is empty again, so the strip becomes visible: refresh
+    // the list so the thread just left (persisted on completion)
+    // appears in it.
+    setHistoryEntriesRefresh((tick) => tick + 1);
   };
 
   // The panel already removed the entry from its list; when the
   // deleted conversation is the one on screen, clear the log too so
   // the next exchange does not append to a deleted id.
   const handleHistoryConversationDeleted = (deletedId) => {
-    if (!deletedId || deletedId !== conversationIdRef.current) return;
+    if (!deletedId) return;
+    // Keep the strip in sync even when another conversation is shown.
+    setHistoryEntries((current) => current.filter((entry) => entry.id !== deletedId));
+    if (deletedId !== conversationIdRef.current) return;
     clearGenerationRef.current += 1;
     conversationIdRef.current = null;
     setMessages([]);
     setHistoryState('empty');
     setHistoryError(null);
+  };
+
+  // Strip selection reuses the panel's path: the shared loader plus
+  // selectHistoryConversation above.
+  const selectStripEntry = async (entry) => {
+    if (!entry || stripLoadingId) return;
+    setStripLoadingId(entry.id || 'local');
+    try {
+      selectHistoryConversation(await loadHistoryEntry(entry, sourcePath));
+    } catch {
+      setAnnouncement('Impossible de charger cette conversation.');
+    } finally {
+      setStripLoadingId(null);
+    }
   };
 
   const historyStatusLabel = historyState === 'server'
@@ -558,6 +634,13 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
       : historyState === 'error'
         ? 'Historique indisponible'
         : '';
+
+  // The strip is the discoverable face of the history panel: visible
+  // only while the full panel is closed, the log is empty and at
+  // least one conversation (account or device) exists for the
+  // document. 'Tout voir' opens the full panel.
+  const showHistoryStrip = !historyOpen && messages.length === 0 && historyEntries.length > 0;
+  const stripEntries = historyEntries.slice(0, HISTORY_STRIP_LIMIT);
 
   return (
     <aside id="reader-assistant-panel" className="reader-assistant" hidden={!open} aria-label="Assistant du document">
@@ -610,10 +693,40 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
           <blockquote>{anchorForComposer.quote}</blockquote>
         </div>}
       </div>
+      {showHistoryStrip && (
+        <div className="reader-history-strip" role="group" aria-label="Conversations précédentes pour ce document">
+          {stripEntries.map((entry) => (
+            <button
+              key={entry.id || 'local'}
+              type="button"
+              onClick={() => void selectStripEntry(entry)}
+              disabled={stripLoadingId !== null}
+              aria-busy={stripLoadingId === (entry.id || 'local') || undefined}
+            >
+              <span className="reader-history-strip-title">
+                {entry.title || entry.preview || 'Conversation sans titre'}
+              </span>
+              <span className="reader-history-strip-meta">
+                {formatHistoryDate(entry.updatedAt)}
+                {entry.local && <span className="reader-history-badge">Sur cet appareil</span>}
+                {stripLoadingId === (entry.id || 'local') && ' · Chargement…'}
+              </span>
+            </button>
+          ))}
+          <button
+            type="button"
+            className="reader-history-more"
+            onClick={() => setHistoryOpen(true)}
+          >
+            Tout voir
+          </button>
+        </div>
+      )}
       {historyOpen ? (
         <ReaderHistoryPanel
           sourcePath={sourcePath}
           authenticated={authenticated}
+          entries={historyEntries}
           currentConversationId={conversationIdRef.current}
           onClose={() => setHistoryOpen(false)}
           onSelectConversation={selectHistoryConversation}

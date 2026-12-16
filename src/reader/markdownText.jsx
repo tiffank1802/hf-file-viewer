@@ -1,5 +1,6 @@
 import { Fragment, useMemo } from 'react';
 import CitationLink from '../components/CitationLink';
+import { ArtifactRenderer, FileReference } from './artifacts';
 import { isSafeMarkdownUrl, parseMarkdownBlocks } from './markdownParse';
 
 // Citation markers ([S1], [S2], ...) are swapped for a private-use sentinel
@@ -161,6 +162,15 @@ function renderBlocks(blocks, citationForId, onToggleTask, taskCounter = { value
             <code className="md-code">{restoreCitationMarkers(block.text)}</code>
           </pre>
         );
+      case 'artifact':
+        return (
+          <ArtifactRenderer
+            key={key}
+            kind={block.kind}
+            code={block.code}
+            title={block.title}
+          />
+        );
       case 'blockquote':
         return (
           <blockquote key={key}>
@@ -194,6 +204,14 @@ function renderInlineTokens(tokens, citationForId, keyPrefix) {
           <code key={key} className="md-code">
             {restoreCitationMarkers(token.value)}
           </code>
+        );
+      case 'file':
+        return (
+          <FileReference
+            key={key}
+            path={token.path}
+            label={token.label ? restoreCitationMarkers(token.label) : undefined}
+          />
         );
       case 'link':
         // The parser only emits safe URLs; re-checking here keeps the

@@ -4,7 +4,9 @@ import test from 'node:test';
 import {
   applyMarkdownWrap,
   isSafeMarkdownUrl,
+  parseChartSpec,
   parseMarkdownBlocks,
+  sanitizeSvgMarkup,
   toggleListPrefix,
   toggleMarkdownTask,
   tokenizeInline,
@@ -327,4 +329,242 @@ test('toggleListPrefix adds/removes the prefix on touched lines', () => {
     selStart: 0,
     selEnd: 5,
   });
+});
+
+test('parseMarkdownBlocks converts chart/svg/html fences to artifact blocks', () => {
+  assert.deepEqual(parseMarkdownBlocks('```chart Ventes 2024\n{"type":"bar","data":[]}\n```'), [
+    { type: 'artifact', kind: 'chart', title: 'Ventes 2024', code: '{"type":"bar","data":[]}' },
+  ]);
+  assert.deepEqual(parseMarkdownBlocks('```svg Schéma simple\n<svg></svg>\n```'), [
+    { type: 'artifact', kind: 'svg', title: 'Schéma simple', code: '<svg></svg>' },
+  ]);
+  assert.deepEqual(parseMarkdownBlocks('```html Mon aperçu\n<p>x</p>\n```'), [
+    { type: 'artifact', kind: 'html', title: 'Mon aperçu', code: '<p>x</p>' },
+  ]);
+  // The first info word is matched case-insensitively; the title defaults
+  // to '' and keeps the rest of the info string.
+  assert.deepEqual(parseMarkdownBlocks('```CHART\n{}\n```'), [
+    { type: 'artifact', kind: 'chart', title: '', code: '{}' },
+  ]);
+  assert.deepEqual(parseMarkdownBlocks('```svg\n<svg/>\n```'), [
+    { type: 'artifact', kind: 'svg', title: '', code: '<svg/>' },
+  ]);
+  // Other fences keep the plain code block shape exactly as before.
+  assert.deepEqual(parseMarkdownBlocks('```js\nconst a = 1;\n```'), [
+    { type: 'code', text: 'const a = 1;' },
+  ]);
+  assert.deepEqual(parseMarkdownBlocks('```chartreuse\nx\n```'), [
+    { type: 'code', text: 'x' },
+  ]);
+  // An unclosed artifact fence still yields its collected code.
+  assert.deepEqual(parseMarkdownBlocks('```html\n<p>ouvert'), [
+    { type: 'artifact', kind: 'html', title: '', code: '<p>ouvert' },
+  ]);
+});
+
+test('artifact fence titles are clipped to 80 runes', () => {
+  const [block] = parseMarkdownBlocks(`\`\`\`chart ${'x'.repeat(100)}\n{}\n\`\`\``);
+  assert.equal(block.type, 'artifact');
+  assert.equal(block.title, 'x'.repeat(80));
+  assert.equal(Array.from(block.title).length, 80);
+  const [accented] = parseMarkdownBlocks(`\`\`\`svg ${'é'.repeat(90)}\n<svg/>\n\`\`\``);
+  assert.equal(accented.title, 'é'.repeat(80));
+});
+
+test('tokenizeInline parses explicit [[file:path]] markers', () => {
+  assert.deepEqual(tokenizeInline('Voir [[file:GM/cours.pdf]] ici'), [
+    text('Voir '),
+    { type: 'file', path: 'GM/cours.pdf' },
+    text(' ici'),
+  ]);
+  // The path is trimmed; inner spaces (real bucket paths) are preserved.
+  assert.deepEqual(tokenizeInline('[[file: GM/3A GM/cours.pdf ]]'), [
+    { type: 'file', path: 'GM/3A GM/cours.pdf' },
+  ]);
+  // `..` segments are rejected and the whole marker stays literal —
+  // the inner path is not bare-detected either.
+  assert.deepEqual(tokenizeInline('[[file:../secret.pdf]]'), [
+    text('[[file:../secret.pdf]]'),
+  ]);
+  assert.deepEqual(tokenizeInline('[[file:GM/../secret.pdf]]'), [
+    text('[[file:GM/../secret.pdf]]'),
+  ]);
+  assert.deepEqual(tokenizeInline('[[file:]]'), [text('[[file:]]')]);
+});
+
+test('tokenizeInline converts bucket-file links to file tokens', () => {
+  assert.deepEqual(tokenizeInline('[le cours](/read?path=GM%2Fcours.pdf)'), [
+    { type: 'file', path: 'GM/cours.pdf', label: 'le cours' },
+  ]);
+  assert.deepEqual(tokenizeInline('[poly](/api/file?path=GM%2F3A%20GM%2Fpoly.pdf&download=1)'), [
+    { type: 'file', path: 'GM/3A GM/poly.pdf', label: 'poly' },
+  ]);
+  assert.deepEqual(tokenizeInline('[page](/read?path=GM%2Fcours.pdf&page=3)'), [
+    { type: 'file', path: 'GM/cours.pdf', label: 'page' },
+  ]);
+  // A relative bucket path with a known document extension.
+  assert.deepEqual(tokenizeInline('[exo](GM/exos/exo1.pdf)'), [
+    { type: 'file', path: 'GM/exos/exo1.pdf', label: 'exo' },
+  ]);
+  assert.deepEqual(tokenizeInline('[tableur](GM/data.csv)'), [
+    { type: 'file', path: 'GM/data.csv', label: 'tableur' },
+  ]);
+  // External destinations keep the link token, even for .pdf URLs.
+  assert.deepEqual(tokenizeInline('[site](https://example.com/cours.pdf)'), [
+    { type: 'link', label: 'site', url: 'https://example.com/cours.pdf' },
+  ]);
+  // Protocol-relative and `..` relative destinations stay literal.
+  assert.deepEqual(tokenizeInline('[x](//evil.example/cours.pdf)'), [
+    text('[x](//evil.example/cours.pdf)'),
+  ]);
+  assert.deepEqual(tokenizeInline('[secret](../secret.pdf)'), [
+    text('[secret](../secret.pdf)'),
+  ]);
+});
+
+test('tokenizeInline detects bare bucket paths in plain text', () => {
+  assert.deepEqual(tokenizeInline('Voir GM/cours/poly.pdf ici'), [
+    text('Voir '),
+    { type: 'file', path: 'GM/cours/poly.pdf' },
+    text(' ici'),
+  ]);
+  assert.deepEqual(tokenizeInline('GM/cours/poly.pdf'), [
+    { type: 'file', path: 'GM/cours/poly.pdf' },
+  ]);
+  assert.deepEqual(tokenizeInline('(GM/cours/poly.pdf)'), [
+    text('('),
+    { type: 'file', path: 'GM/cours/poly.pdf' },
+    text(')'),
+  ]);
+  assert.deepEqual(tokenizeInline('«GM/cours/poly.pdf»'), [
+    text('«'),
+    { type: 'file', path: 'GM/cours/poly.pdf' },
+    text('»'),
+  ]);
+  // A sentence-final period is not part of the path.
+  assert.deepEqual(tokenizeInline('Voir GM/cours/poly.pdf.'), [
+    text('Voir '),
+    { type: 'file', path: 'GM/cours/poly.pdf' },
+    text('.'),
+  ]);
+  // Accented segments and uppercase extensions are accepted.
+  assert.deepEqual(tokenizeInline('Voir GM/Mécanique/solides.PDF'), [
+    text('Voir '),
+    { type: 'file', path: 'GM/Mécanique/solides.PDF' },
+  ]);
+  // Detection also applies to text tokens nested in strong emphasis.
+  assert.deepEqual(tokenizeInline('**GM/cours/poly.pdf**'), [
+    { type: 'strong', children: [{ type: 'file', path: 'GM/cours/poly.pdf' }] },
+  ]);
+});
+
+test('tokenizeInline does not bare-detect in code, link labels or URLs', () => {
+  assert.deepEqual(tokenizeInline('`GM/cours/poly.pdf`'), [
+    { type: 'code', value: 'GM/cours/poly.pdf' },
+  ]);
+  assert.deepEqual(parseMarkdownBlocks('```\nGM/cours/poly.pdf\n```'), [
+    { type: 'code', text: 'GM/cours/poly.pdf' },
+  ]);
+  assert.deepEqual(tokenizeInline('[GM/cours/poly.pdf](https://example.com)'), [
+    { type: 'link', label: 'GM/cours/poly.pdf', url: 'https://example.com' },
+  ]);
+  assert.deepEqual(tokenizeInline('https://example.com/GM/cours/poly.pdf'), [
+    text('https://example.com/GM/cours/poly.pdf'),
+  ]);
+  // A single filename without a directory segment is not a bare path.
+  assert.deepEqual(tokenizeInline('Voir poly.pdf'), [text('Voir poly.pdf')]);
+});
+
+test('tokenizeInline rejects bare paths that are too long or contain controls', () => {
+  const longSegmentPath = `${'a'.repeat(121)}/poly.pdf`;
+  assert.deepEqual(tokenizeInline(`Voir ${longSegmentPath}`), [
+    text(`Voir ${longSegmentPath}`),
+  ]);
+  const longTotalPath = `${'seg/'.repeat(260)}file.pdf`;
+  assert.ok(Array.from(longTotalPath).length > 1024);
+  assert.deepEqual(tokenizeInline(`Voir ${longTotalPath}`), [
+    text(`Voir ${longTotalPath}`),
+  ]);
+  const withControl = 'GM/cou\u0001rs/poly.pdf';
+  assert.deepEqual(tokenizeInline(`Voir ${withControl}`), [
+    text(`Voir ${withControl}`),
+  ]);
+  // A `..` segment rejects the whole candidate, suffix included.
+  assert.deepEqual(tokenizeInline('Voir GM/../secret/poly.pdf'), [
+    text('Voir GM/../secret/poly.pdf'),
+  ]);
+});
+
+test('tokenizeInline preserves ordering around file references', () => {
+  assert.deepEqual(
+    tokenizeInline('Avant **gras** [[file:GM/a.pdf]] puis GM/b/c.pdf et [lien](https://example.com) fin'),
+    [
+      text('Avant '),
+      { type: 'strong', children: [text('gras')] },
+      text(' '),
+      { type: 'file', path: 'GM/a.pdf' },
+      text(' puis '),
+      { type: 'file', path: 'GM/b/c.pdf' },
+      text(' et '),
+      { type: 'link', label: 'lien', url: 'https://example.com' },
+      text(' fin'),
+    ],
+  );
+});
+
+test('parseChartSpec accepts valid specs and defaults the type to bar', () => {
+  assert.deepEqual(parseChartSpec('{"data":[{"label":"A","value":2}]}'), {
+    ok: true,
+    spec: { type: 'bar', data: [{ label: 'A', value: 2 }] },
+  });
+  assert.deepEqual(
+    parseChartSpec(JSON.stringify({
+      type: 'line',
+      data: [{ label: 'A', value: 0 }, { label: 'B', value: 1.5 }],
+    })),
+    { ok: true, spec: { type: 'line', data: [{ label: 'A', value: 0 }, { label: 'B', value: 1.5 }] } },
+  );
+  assert.deepEqual(
+    parseChartSpec(JSON.stringify({ type: 'PIE', data: [{ label: 'A', value: 3 }] })),
+    { ok: true, spec: { type: 'pie', data: [{ label: 'A', value: 3 }] } },
+  );
+});
+
+test('parseChartSpec rejects invalid specs', () => {
+  const invalid = [
+    'not json',
+    '{"data":[{"label":"A","value":NaN}]}',
+    '[]',
+    'null',
+    '"bar"',
+    JSON.stringify({ type: 'area', data: [{ label: 'A', value: 1 }] }),
+    JSON.stringify({ type: 42, data: [{ label: 'A', value: 1 }] }),
+    JSON.stringify({ data: [] }),
+    JSON.stringify({
+      data: Array.from({ length: 13 }, (_, index) => ({ label: `P${index}`, value: index })),
+    }),
+    JSON.stringify({ data: [{ label: 'A', value: -1 }] }),
+    JSON.stringify({ data: [{ label: 'A', value: '1' }] }),
+    JSON.stringify({ data: [{ label: 1, value: 1 }] }),
+    JSON.stringify({ data: [{ value: 1 }] }),
+    '{"data":[{"label":"A","value":1e999}]}',
+    JSON.stringify({ data: [null] }),
+    JSON.stringify({ data: [['A', 1]] }),
+  ];
+  for (const input of invalid) {
+    const result = parseChartSpec(input);
+    assert.equal(result.ok, false, input);
+    assert.equal(typeof result.error, 'string', input);
+    assert.equal(result.spec, undefined, input);
+  }
+});
+
+test('sanitizeSvgMarkup fails closed without DOMParser (node)', () => {
+  // node:test has no DOMParser global; the sanitizer must refuse rather
+  // than pass markup through. DOM-dependent output assertions are kept
+  // out of this suite on purpose.
+  assert.deepEqual(sanitizeSvgMarkup('<svg><rect x="1" y="1" width="10" height="10"/></svg>'), { ok: false });
+  assert.deepEqual(sanitizeSvgMarkup('<svg><script>alert(1)</script></svg>'), { ok: false });
+  assert.deepEqual(sanitizeSvgMarkup(null), { ok: false });
+  assert.deepEqual(sanitizeSvgMarkup(''), { ok: false });
 });

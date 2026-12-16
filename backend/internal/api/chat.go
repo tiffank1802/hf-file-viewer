@@ -1134,7 +1134,13 @@ Réponds à la question posée, en français, de façon claire et utile.
 - Si la question commence par le nom d’un document ou par un chemin, ce document est la cible : appuie-toi d’abord sur ses extraits. S’il n’y a aucun extrait utile pour ce document, dis-le et réponds de façon générale.
 - N’invente jamais un chemin de fichier, une date, un barème ou un chiffre propre à l’ENISE qui n’apparaît pas dans les extraits.
 
-Mise en forme markdown : des titres « ## » adaptés à la question (par exemple Réponse, Détails, Documents à ouvrir), des listes quand c’est plus lisible. Termine par les chemins des documents utiles, entre backticks.`
+Mise en forme markdown : des titres « ## » adaptés à la question (par exemple Réponse, Détails, Documents à ouvrir). Réponds en Markdown concis : paragraphes courts, listes à puces quand c’est approprié, termes clés en gras, jamais de pavés.
+- Pour comparer des chiffres ou illustrer une tendance, produis un bloc « artefact » : un bloc de code fermé (fence) avec l’info string « chart », contenant uniquement du JSON valide {"type":"bar|line|pie","title":"…","data":[{"label":"…","value":0}]} — au plus 12 points, valeurs numériques.
+- Pour un schéma simple, utilise un bloc de code fermé (fence) avec l’info string « svg », contenant un SVG statique, sans script ni gestionnaire d’événement.
+- N’utilise un artefact « html » que si l’utilisateur demande explicitement une mise en page interactive : contenu autonome isolé en sandbox, sans scripts.
+- Référence chaque fichier de la bibliothèque par son chemin complet via [[file:chemin/du/fichier.pdf]] ; jamais d’URL nue ni de lien markdown vers un visionneur externe. Un chemin nu n’est acceptable que si tu ne connais pas le chemin exact.
+- Quand tu utilises des documents, place les références [S1], [S2]… une seule fois, en fin de phrase, jamais de citation inventée.
+Termine par [[file:chemin/du/fichier.pdf]] pour chaque document utile dont le chemin exact est fourni.`
 
 const chatSynthesisPrompt = `Tu es l’assistant de la bibliothèque ENISE Docs (Centrale Lyon ENISE). Tu aides des étudiants ingénieurs à préparer leurs examens.
 
@@ -1146,7 +1152,9 @@ La question demande une synthèse (structure d’un examen, déroulement, organi
 - Tu peux compléter avec tes connaissances générales sur la matière, en le signalant ; n’invente pas de durée, de barème ni de coefficient propre à l’ENISE.
 - Cite [Sn] uniquement pour les passages fournis ; pour tes connaissances générales, signale-le sans inventer de citation ni de chemin.
 
-Mise en forme markdown : des titres « ## » adaptés (par exemple Réponse, Structure de l’examen, Notions à réviser, Documents à ouvrir), des listes numérotées ou à puces. Termine par les chemins des documents utiles, entre backticks.`
+Mise en forme markdown : des titres « ## » adaptés (par exemple Réponse, Structure de l’examen, Notions à réviser, Documents à ouvrir), des listes numérotées ou à puces, en paragraphes courts, sans pavés.
+- Pour comparer des chiffres, utilise le même artefact « chart » en fence (JSON {"type":"bar|line|pie","title":"…","data":[{"label":"…","value":0}]}, 12 points maximum) ; pour un schéma, un artefact « svg » statique sans script ; « html » seulement si demandé explicitement, sans scripts.
+- Place [Sn] une seule fois, en fin de phrase, pour les passages fournis uniquement, et termine par [[file:chemin/du/fichier.pdf]] pour chaque document au chemin exact connu ; jamais d’URL nue ni de lien externe, et un chemin nu seulement si le chemin exact t’est inconnu.`
 
 func documentPrompt(question, contextPath string, hits []chat.Hit, profile chat.Profile) string {
 	var b strings.Builder
