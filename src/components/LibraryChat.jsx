@@ -5,6 +5,8 @@ import { appendLibraryExchange } from '../services/chatHistory';
 import { CHAT_SURFACE, streamStudyChat } from '../services/studyStream';
 import { useAuth } from '../hooks/useAuth';
 import { parseD1Timestamp } from '../reader/historyEntries';
+import { AssistantMessageBody } from '../reader/markdownText';
+import { adaptLibraryMessage } from '../library/chatMarkdown';
 import { getFileKind, normalizeBucketItem, parentPath } from '../utils/files';
 import CitationLink from './CitationLink';
 
@@ -582,9 +584,12 @@ export default function LibraryChat({
             }}>
             {messages.length === 0 && (
               <article className="library-chat-bubble assistant">
-                <AnswerText text={activeDocument
-                  ? `Je vais étudier **${activeDocument.name}**. Si sa structure est prête, mes réponses utiliseront ses sections, pages, tableaux et citations ; sinon je signalerai une lecture partielle.`
-                  : 'Je parcours la bibliothèque pour te proposer un document, le résumer et t’y emmener. Pose une question sur un cours, une année ou TOEIC.'} />
+                <AnswerText
+                  message={{ text: activeDocument
+                    ? `Je vais étudier **${activeDocument.name}**. Si sa structure est prête, mes réponses utiliseront ses sections, pages, tableaux et citations ; sinon je signalerai une lecture partielle.`
+                    : 'Je parcours la bibliothèque pour te proposer un document, le résumer et t’y emmener. Pose une question sur un cours, une année ou TOEIC.' }}
+                  onCitation={openCitation}
+                />
               </article>
             )}
             {statusError && <p className="library-chat-note">{statusError}</p>}
@@ -615,13 +620,7 @@ export default function LibraryChat({
                   <p className="library-chat-engine">Lecture des documents…</p>
                 )}
                 {message.text && (
-                  <AnswerText
-                    text={message.text}
-                    documents={message.documents}
-                    citations={message.citations}
-                    onOpen={openDocument}
-                    onOpenCitation={openCitation}
-                  />
+                  <AnswerText message={message} onCitation={openCitation} />
                 )}
                 {message.citations?.length > 0 && (
                   <div className="library-chat-citations" aria-label="Citations du document">
@@ -816,81 +815,18 @@ function DocumentCard({ doc, onOpen }) {
   );
 }
 
-function AnswerText({ text, documents = [], citations = [], onOpen, onOpenCitation }) {
-  return parseAnswer(text).map((block, index) => {
-    if (block.type === 'h') {
-      return <h3 key={index}>{renderInline(block.text, documents, citations, onOpen, onOpenCitation)}</h3>;
-    }
-    if (block.type === 'ul' || block.type === 'ol') {
-      const List = block.type === 'ol' ? 'ol' : 'ul';
-      return (
-        <List key={index}>
-          {block.items.map((item, itemIndex) => (
-            <li key={itemIndex}>{renderInline(item, documents, citations, onOpen, onOpenCitation)}</li>
-          ))}
-        </List>
-      );
-    }
-    return <p key={index}>{renderInline(block.text, documents, citations, onOpen, onOpenCitation)}</p>;
-  });
-}
-
-function parseAnswer(text) {
-  const blocks = [];
-  let list = null;
-  for (const line of String(text || '').split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      list = null;
-      continue;
-    }
-    const heading = /^(#{1,3})\s+(.+)$/.exec(trimmed);
-    if (heading) {
-      list = null;
-      blocks.push({ type: 'h', text: heading[2] });
-      continue;
-    }
-    const bullet = /^[-*•]\s+(.+)$/.exec(trimmed);
-    const numbered = /^\d+[.)]\s+(.+)$/.exec(trimmed);
-    if (bullet || numbered) {
-      const type = bullet ? 'ul' : 'ol';
-      if (!list || list.type !== type) {
-        list = { type, items: [] };
-        blocks.push(list);
-      }
-      list.items.push((bullet || numbered)[1]);
-      continue;
-    }
-    list = null;
-    blocks.push({ type: 'p', text: trimmed });
-  }
-  return blocks;
-}
-
-function renderInline(line, documents, citations, onOpen, onOpenCitation) {
-  const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`|\[S\d+\])/g);
-  return parts.map((part, index) => {
-    if (/^\[S\d+\]$/.test(part)) {
-      const citation = citations.find((item) => `[${item.citationId}]` === part);
-      if (citation) {
-        return <CitationLink key={index} citation={citation} onOpen={onOpenCitation} compact />;
-      }
-    }
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return <strong key={index}>{part.slice(2, -2)}</strong>;
-    }
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-      const value = part.slice(1, -1);
-      const doc = documents.find((item) => item.path === value || item.name === value);
-      if (doc && onOpen) {
-        return (
-          <button key={index} type="button" className="library-chat-path" onClick={() => onOpen(doc)}>
-            {value}
-          </button>
-        );
-      }
-      return <code key={index}>{value}</code>;
-    }
-    return <span key={index}>{part}</span>;
-  });
+// Shared markdown engine (the reader surface): fenced code, headings,
+// lists and task items, blockquotes, safe links, file chips and
+// chart/svg/html artifacts, plus [Sn] markers rendered as compact
+// citation chips through onCitation. The clickable citation list and
+// the document cards stay rendered by LibraryChat below the answer.
+function AnswerText({ message, onCitation }) {
+  const adapted = adaptLibraryMessage(message);
+  return (
+    <AssistantMessageBody
+      message={adapted.text}
+      citations={adapted.citations}
+      onCitation={onCitation}
+    />
+  );
 }

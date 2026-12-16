@@ -518,15 +518,16 @@
   .reco-group:first-of-type { margin-top: 0; }
   .reco-group-title { margin-bottom: 12px; font-size: 1.05rem; letter-spacing: -0.02em; }
   .reco-card {
-    display: flex; flex: 0 0 auto; min-width: 220px; max-width: 280px; flex-direction: column; gap: 6px;
-    padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-md);
+    display: flex; flex: 0 0 auto; min-width: 170px; max-width: 220px; flex-direction: column; gap: 6px;
+    padding: 10px 11px; border: 1px solid var(--line); border-radius: var(--radius-md);
     background: var(--surface); color: var(--ink); text-align: left; cursor: pointer;
     box-shadow: var(--shadow-sm); scroll-snap-align: start;
   }
   .reco-optout-toggle { padding: 8px 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink-soft); font-size: 0.78rem; font-weight: 650; cursor: pointer; }
   .reco-optout-toggle[aria-pressed='true'] { color: var(--accent-on-surface); border-color: rgba(0, 122, 94, 0.35); background: var(--accent-surface); }
-  .reco-item-title { font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
-  .reco-item-reco, .reco-item-reason { color: var(--ink-soft); font-size: 0.68rem; line-height: 1.55; }
+  .reco-item-title { font-weight: 650; font-size: .82em; line-height: 1.35; overflow-wrap: anywhere; }
+  .reco-item-reco { color: var(--ink-soft); font-size: 0.68rem; line-height: 1.55; }
+  .reco-item-reason { color: var(--ink-soft); font-size: .62rem; line-height: 1.55; }
   @media (max-width: 940px) { .recommendations-rail { width: min(calc(100% - 32px), var(--container)); } }
   @media (max-width: 430px) { .recommendations-rail { width: min(calc(100% - 24px), var(--container)); } }
 
@@ -883,6 +884,12 @@
   .favorites-alert strong { color: var(--red); }
   .favorites-alert-actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .favorites-alert-actions button { padding: 5px 10px; border: 1px solid rgba(20, 37, 31, 0.18); border-radius: 999px; background: rgba(255, 255, 255, 0.65); color: var(--ink-soft); font: inherit; font-size: 0.7rem; cursor: pointer; }
+
+  /* Library answer markdown */
+  .library-chat-bubble { min-width: 0; }
+  .library-chat-bubble .md-body { min-width: 0; }
+  .library-chat-bubble .md-pre { max-width: 100%; box-sizing: border-box; }
+  .library-chat-bubble .md-artifact { max-width: 100%; box-sizing: border-box; }
 }
 
 @layer responsive {
@@ -1135,28 +1142,29 @@
 .library-chat-bubble.user { align-self: flex-end; border-bottom-right-radius: 6px; background: var(--green-dark); color: var(--accent-on-solid); }
 .library-chat-bubble.assistant { align-self: flex-start; border: 1px solid var(--line); border-bottom-left-radius: 6px; background: white; }
 .library-chat-bubble.error { border-color: rgba(187, 24, 53, 0.28); background: var(--red-pale); }
-.library-chat-path { display: inline; padding: 0 3px; border-radius: 4px; background: var(--yellow-pale); color: var(--green-deep); font: inherit; font-size: 0.7rem; cursor: pointer; text-decoration: underline; }
+.library-chat-bubble.user .md-link { color: var(--accent-on-solid); }
 .library-chat-citations { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
 .library-chat-citation { display: inline-flex; align-items: center; gap: 4px; padding: 2px 5px; border: 1px solid rgba(0, 122, 94, 0.2); border-radius: 7px; background: var(--accent-surface); color: var(--accent-on-surface); font: inherit; font-size: 0.62rem; font-weight: 800; cursor: pointer; vertical-align: baseline; }
 .library-chat-citation:hover { border-color: var(--green); background: white; }
 .library-chat-citation span { color: var(--ink-faint); font-size: 0.56rem; font-weight: 600; }
 .library-chat-bubble p .library-chat-citation, .library-chat-bubble li .library-chat-citation { margin: 0 1px; padding: 0 3px; }
-.library-chat-docs { display: grid; gap: 8px; margin-top: 8px; }
+.library-chat-docs { display: grid; gap: 5px; margin-top: 8px; }
 .library-chat-doc {
   display: grid;
-  gap: 2px;
+  gap: 4px;
   width: 100%;
-  padding: 10px 12px;
+  max-width: 420px;
+  padding: 7px 9px;
   border: 1px solid rgba(0, 122, 94, 0.16);
-  border-radius: 14px;
+  border-radius: 9px;
   background: rgba(231, 243, 238, 0.78);
   color: var(--ink);
   text-align: left;
   cursor: pointer;
 }
 .library-chat-doc:hover { border-color: rgba(0, 122, 94, 0.4); }
-.library-chat-doc > span { color: var(--green); font-size: 0.58rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; }
-.library-chat-doc strong { font-size: 0.78rem; }
+.library-chat-doc > span { color: var(--green); font-size: .48rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; }
+.library-chat-doc strong { font-size: .68rem; }
 .library-chat-doc em, .library-chat-doc small { color: var(--ink-faint); font-style: normal; font-size: 0.62rem; }
 .library-chat-doc p { display: -webkit-box; overflow: hidden; color: var(--ink-soft); font-size: 0.68rem; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 .library-chat-doc b { margin-top: 4px; color: var(--green-dark); font-size: 0.66rem; }
@@ -2799,15 +2807,14 @@ rect.reader-pdf-shape { fill: rgba(255, 205, 48, .17); }
 .reader-history-strip-title { display: block; min-width: 0; overflow: hidden; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .reader-history-strip-meta { color: var(--ink-faint); font-size: .6rem; white-space: nowrap; }
 
-/* Smaller file (cours) cards. The doc card gap stays 2px (the stack
-   gap below drops 8px -> 6px instead): a 6px in-card gap would grow
-   the card, since its rows are already tightly packed. */
-.library-chat-docs { gap: 6px; }
-.library-chat-doc { padding: 9px 11px; gap: 2px; }
-.library-chat-doc strong { font-size: .72rem; }
-.library-chat-doc > span { font-size: .52rem; }
-.reco-card { min-width: 190px; max-width: 240px; padding: 12px; }
-.reco-item-title { font-size: .9em; }
+/* Smaller file (cours) cards: compact padding and radius, tight
+   type, and a 5px doc stack gap so cards stay scannable in the panel. */
+.library-chat-docs { gap: 5px; }
+.library-chat-doc { padding: 7px 9px; gap: 4px; }
+.library-chat-doc strong { font-size: .68rem; }
+.library-chat-doc > span { font-size: .48rem; }
+.reco-card { min-width: 170px; max-width: 220px; padding: 10px 11px; }
+.reco-item-title { font-size: .82em; }
 
 /* Floating assistant */
 .notes-assistant-fab {
