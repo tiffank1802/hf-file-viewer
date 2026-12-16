@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { FiArrowDown, FiBookOpen, FiMessageCircle, FiSend, FiX } from 'react-icons/fi';
 import { catalogHint, fetchChatStatus, listConversations, loadConversation } from '../services/chat';
+import { appendLibraryExchange } from '../services/chatHistory';
 import { CHAT_SURFACE, streamStudyChat } from '../services/studyStream';
 import { useAuth } from '../hooks/useAuth';
 import { parseD1Timestamp } from '../reader/historyEntries';
@@ -50,6 +51,7 @@ export default function LibraryChat({
   const [messages, setMessages] = useState([]);
   const [conversationId, setConversationId] = useState('');
   const [conversations, setConversations] = useState([]);
+  const [historyVersion, setHistoryVersion] = useState(0);
   const [pane, setPane] = useState('chat');
   const [historyNote, setHistoryNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -193,7 +195,7 @@ export default function LibraryChat({
         if (error.status !== 401) setHistoryNote(error.message || 'Historique illisible.');
       });
     return () => controller.abort();
-  }, [open, userId]);
+  }, [open, userId, historyVersion]);
 
   function trackReadingPosition(event) {
     const { scrollHeight, clientHeight, scrollTop } = event.currentTarget;
@@ -293,6 +295,10 @@ export default function LibraryChat({
     const patch = (recipe) => {
       setMessages((current) => current.map((item) => (item.id === assistantId ? recipe(item) : item)));
     };
+    // Streamed assistant text, accumulated alongside the rendered
+    // patches so the done handler can persist the exchange even when
+    // the final result carries no `answer`.
+    let streamedText = '';
     try {
       await streamStudyChat({
         surface: CHAT_SURFACE.LIBRARY,
@@ -322,7 +328,10 @@ export default function LibraryChat({
             coverage: nextCoverage,
           }));
           if (kind === 'thinking') patch((item) => ({ ...item, thinking: true }));
-          if (kind === 'delta') patch((item) => ({ ...item, text: `${item.text}${deltaText || ''}` }));
+          if (kind === 'delta') {
+            streamedText += deltaText || '';
+            patch((item) => ({ ...item, text: `${item.text}${deltaText || ''}` }));
+          }
           if (kind === 'done') {
             if (result.scope) setScopeStatus(result.scope);
             if (result.conversationId) {
@@ -338,7 +347,36 @@ export default function LibraryChat({
                 }, ...rest];
               });
             }
-            setHistoryNote(result.saveError || '');
+            // Persist the exchange through the conversations API: the
+            // Go backend cannot store D1 sessions (its saveError is a
+            // legacy Appwrite-path artifact), so the Worker/D1 path —
+            // or the device cache for guests — is the durable copy.
+            // The raw saveError is never shown once this lands.
+            const saveError = result.saveError || '';
+            const assistantText = result.answer || streamedText;
+            const authenticated = Boolean(auth.user?.id || auth.user?.$id);
+            const authorId = auth.user?.id || auth.user?.$id || null;
+            void (async () => {
+              const appended = await appendLibraryExchange({
+                authenticated,
+                userText: question,
+                assistantText,
+                citations: result.citations,
+                userId: authorId,
+              });
+              if (appended.stored === 'server') setHistoryVersion((version) => version + 1);
+              if (!saveError) {
+                setHistoryNote('');
+                return;
+              }
+              if (appended.stored === 'server') {
+                setHistoryNote('Conversation enregistrée dans ton compte.');
+              } else if (appended.stored === 'local') {
+                setHistoryNote('Conversation gardée sur cet appareil (synchronisation après connexion).');
+              } else {
+                setHistoryNote('La conversation n’a pas pu être enregistrée.');
+              }
+            })();
             patch((item) => ({
               ...item,
               text: result.answer || item.text,

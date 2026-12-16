@@ -15,6 +15,12 @@ import { apiCredentials, apiUrl } from '../utils/runtime.js';
 // createdAt } where `sources` is a JSON string of citations (or '').
 // toReaderMessages() is the only place that knows both shapes.
 
+// contextPath tagging every library-assistant conversation stored
+// through the conversations API (reader conversations use the document
+// path instead). historyEntriesFromPayload stays generic: filtering by
+// this path is the caller's choice, not the projection's.
+export const LIBRARY_CONTEXT_PATH = 'bibliothèque';
+
 export const GUEST_HISTORY_KEY = 'enise-assistant-history-v1';
 export const GUEST_MAX_MESSAGES_PER_PATH = 100;
 export const GUEST_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -670,6 +676,40 @@ export async function appendExchange({ sourcePath, authenticated, conversationId
   } catch (error) {
     return { conversationId: null, stored: 'none', error: sanitizeHistoryError(error) };
   }
+}
+
+let libraryExchangeCounter = 0;
+
+function libraryClientIds() {
+  // Unique per exchange: turns land in the device cache without the
+  // reader's clientIds, and the cache's synthetic guest ids collide
+  // across turns, which would dedupe fresh user turns away.
+  libraryExchangeCounter += 1;
+  const suffix = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${libraryExchangeCounter}`;
+  return { userId: `library-user-${suffix}`, assistantId: `library-assistant-${suffix}` };
+}
+
+/**
+ * Persist one library-assistant exchange. Each library turn is its own
+ * D1 conversation (conversationId: null — grouping is per turn, like the
+ * Go conversations), tagged with LIBRARY_CONTEXT_PATH so the history
+ * lists can tell library chats apart from reader chats. Guests land in
+ * the device cache under the same path. Returns appendExchange's
+ * `{ conversationId, stored, error? }`.
+ */
+export function appendLibraryExchange({ authenticated, userText, assistantText, citations, userId } = {}) {
+  return appendExchange({
+    sourcePath: LIBRARY_CONTEXT_PATH,
+    authenticated,
+    conversationId: null,
+    userText,
+    assistantText,
+    citations,
+    userId,
+    clientIds: libraryClientIds(),
+  });
 }
 
 let flushInFlight = null;

@@ -9,8 +9,10 @@ import { afterEach, beforeEach, test } from 'node:test';
 
 import {
   GUEST_HISTORY_KEY,
+  LIBRARY_CONTEXT_PATH,
   __setChatHistoryStorageForTests,
   appendExchange,
+  appendLibraryExchange,
   appendGuestMessages,
   clearGuestHistoryForPath,
   conversationTitleFor,
@@ -599,6 +601,93 @@ test('appendExchange reports stored:server on a successful authenticated write, 
     conversationId: null,
     stored: 'none',
   });
+});
+
+test('appendLibraryExchange stores a per-turn D1 conversation tagged with LIBRARY_CONTEXT_PATH', async () => {
+  assert.equal(LIBRARY_CONTEXT_PATH, 'bibliothèque');
+  const createdBodies = [];
+  const appendedBodies = [];
+  stubFetch((url, options) => {
+    const body = options.body ? JSON.parse(options.body) : {};
+    if (options.method === 'POST' && url.endsWith('/api/chat/conversations')) {
+      createdBodies.push(body);
+      return { status: 201, payload: { ok: true, conversation: { id: 'lib-conv-1' } } };
+    }
+    if (options.method === 'POST' && url.includes('/messages')) {
+      appendedBodies.push(body);
+      return { status: 201, payload: { ok: true, message: { id: 'm-new' } } };
+    }
+    return { status: 404, payload: {} };
+  });
+
+  const result = await appendLibraryExchange({
+    authenticated: true,
+    userText: 'Où sont les polys de mécanique ?',
+    assistantText: 'Dans le dossier GM [S1].',
+    citations: [CITATION],
+    userId: 'id-0001',
+  });
+  assert.equal(result.stored, 'server');
+  assert.equal(result.conversationId, 'lib-conv-1');
+  assert.equal(result.error, undefined);
+  assert.equal(createdBodies.length, 1, 'each library turn creates its own conversation');
+  assert.equal(createdBodies[0].contextPath, LIBRARY_CONTEXT_PATH);
+  assert.equal(createdBodies[0].title, 'Où sont les polys de mécanique ?');
+  assert.deepEqual(appendedBodies.map((body) => body.role), ['user', 'assistant']);
+  assert.deepEqual(appendedBodies.map((body) => body.body), [
+    'Où sont les polys de mécanique ?',
+    'Dans le dossier GM [S1].',
+  ]);
+  assert.equal(JSON.parse(appendedBodies[1].sources)[0].citationId, 'S1');
+  assert.deepEqual(guestHistoryFor(LIBRARY_CONTEXT_PATH), [], 'server writes stay out of the device cache');
+
+  // historyEntriesFromPayload stays generic: the library path filters
+  // like any document path, and other paths stay out.
+  const entries = historyEntriesFromPayload({
+    items: [
+      { id: 'lib-conv-1', contextPath: LIBRARY_CONTEXT_PATH, title: 'Polys', updatedAt: '2026-01-02T00:00:00Z' },
+      { id: 'doc-conv', contextPath: 'GM/cours.pdf', title: 'Cours', updatedAt: '2026-01-03T00:00:00Z' },
+    ],
+  }, LIBRARY_CONTEXT_PATH);
+  assert.deepEqual(entries.map((entry) => entry.id), ['lib-conv-1']);
+});
+
+test('appendLibraryExchange caches guest turns on device and falls back locally when the server refuses', async () => {
+  const calls = stubFetch(() => ({ status: 200, payload: { ok: true } }));
+  const guest = await appendLibraryExchange({
+    authenticated: false,
+    userText: 'Question d’invité',
+    assistantText: 'Réponse d’invité',
+    citations: [CITATION],
+    userId: null,
+  });
+  assert.equal(guest.stored, 'local');
+  assert.equal(guest.conversationId, null);
+  assert.equal(calls.length, 0, 'guests never hit the network');
+  assert.deepEqual(guestHistoryFor(LIBRARY_CONTEXT_PATH).map((msg) => msg.body), [
+    'Question d’invité',
+    'Réponse d’invité',
+  ]);
+
+  // Authenticated but the backend refuses (legacy 405): the exchange is
+  // kept on this device under the library path instead of being lost.
+  stubFetch((url, options) => {
+    if (options.method === 'POST') return { status: 405, payload: { error: 'Method Not Allowed' } };
+    return { status: 200, payload: { ok: true, items: [] } };
+  });
+  const fallback = await appendLibraryExchange({
+    authenticated: true,
+    userText: 'Question refusée côté serveur',
+    assistantText: 'Réponse gardée localement',
+    citations: [],
+    userId: 'id-0001',
+  });
+  assert.equal(fallback.stored, 'local');
+  assert.equal(fallback.error, 'Method Not Allowed');
+  assert.deepEqual(guestHistoryFor(LIBRARY_CONTEXT_PATH).map((msg) => msg.body).slice(-2), [
+    'Question refusée côté serveur',
+    'Réponse gardée localement',
+  ]);
 });
 
 test('flushGuestHistory pushes guest entries to the account and clears them', async () => {

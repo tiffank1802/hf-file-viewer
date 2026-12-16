@@ -25,6 +25,7 @@ export default function AuthProvider({ children }) {
   const [profile, setProfile] = useState(null);
   const [configured, setConfigured] = useState(false);
   const [profileTable, setProfileTable] = useState(false);
+  const [storage, setStorage] = useState('appwrite');
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [recovery, setRecovery] = useState(() => readLinkParams('recover'));
@@ -33,6 +34,9 @@ export default function AuthProvider({ children }) {
   const applySession = useCallback((payload) => {
     setConfigured(Boolean(payload?.configured));
     setProfileTable(Boolean(payload?.profileTable));
+    // 'd1' only when the Worker session payload says so; every other
+    // shape (Go/Appwrite, anonymous, unreadable) stays 'appwrite'.
+    setStorage(payload?.storage || 'appwrite');
     setUser(payload?.user ?? null);
     setProfile(payload?.profile ?? null);
     setStatus(payload?.configured ? (payload.user ? 'authenticated' : 'anonymous') : 'unavailable');
@@ -47,6 +51,7 @@ export default function AuthProvider({ children }) {
       setConfigured(false);
       setUser(null);
       setProfile(null);
+      setStorage('appwrite');
       setStatus('unavailable');
       return null;
     }
@@ -86,6 +91,7 @@ export default function AuthProvider({ children }) {
     recovery,
     configured,
     profileTable,
+    storage,
     isAuthenticated: Boolean(user),
     isProvisioned: configured,
     clearMessages: () => {
@@ -120,6 +126,7 @@ export default function AuthProvider({ children }) {
       await signOutRequest().catch(() => null);
       setUser(null);
       setProfile(null);
+      setStorage('appwrite');
       setStatus(configured ? 'anonymous' : 'unavailable');
     },
     saveProfile: async (input) => {
@@ -148,11 +155,12 @@ export default function AuthProvider({ children }) {
       cleanAuthParams();
       setUser(null);
       setProfile(null);
+      setStorage('appwrite');
       setStatus(configured ? 'anonymous' : 'unavailable');
       setNotice(result.notice || 'Mot de passe mis à jour. Connecte-toi avec le nouveau.');
     },
     refresh,
-  }), [applySession, configured, error, notice, profile, profileTable, recovery, refresh, status, user]);
+  }), [applySession, configured, error, notice, profile, profileTable, recovery, refresh, status, storage, user]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

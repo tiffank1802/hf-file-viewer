@@ -656,6 +656,7 @@ test('login ok returns the auth-state shape and round-trips through GET session'
       emailVerified: false,
     },
     profileTable: true,
+    storage: 'd1',
   });
 
   const session = await call(harness, '/api/auth/session', { cookie: cookieHeaderOf(login) });
@@ -738,6 +739,7 @@ test('expired or unknown D1 sessions read as anonymous and clear the cookie', as
     user: null,
     profile: null,
     profileTable: true,
+    storage: 'd1',
   });
   const setCookie = setCookieOf(session);
   assert.ok(setCookie.includes('enise_session=;'), setCookie);
@@ -1062,6 +1064,7 @@ test('index wiring serves D1 sessions and leaves method assertions to the proxy 
   assert.equal(payload.authenticated, true);
   assert.equal(payload.user.id, 'id-0001');
   assert.equal(payload.profileTable, true);
+  assert.equal(payload.storage, 'd1');
 
   // POST on the GET session route: handleAuthRequest returns null and
   // the existing assertMethod on the proxied branch fires (405).
@@ -1208,6 +1211,7 @@ test('duplicate D1 cookies are an invalid session; Appwrite duplicates still fal
     user: null,
     profile: null,
     profileTable: true,
+    storage: 'd1',
   });
   assert.ok(setCookieOf(session).includes('Max-Age=0'), setCookieOf(session));
   assert.equal(sessionQueryCount(), queriesBefore, 'no session row resolved for duplicates');

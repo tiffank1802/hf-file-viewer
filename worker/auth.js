@@ -388,6 +388,10 @@ function writeAuthState(userRow, profileRow, { mustReset = false } = {}) {
     user: publicUser(userRow),
     profile: publicProfile(profileRow),
     profileTable: true,
+    // Additive marker (the Go payload has no such field): tells the
+    // frontend this session lives in D1, not Appwrite, so account
+    // storage goes through the Worker conversations API.
+    storage: 'd1',
   };
   // Restricted (must-reset) sessions only: full sessions keep the Go
   // shape byte-identical by omitting the field entirely.

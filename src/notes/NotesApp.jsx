@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FiChevronDown, FiFileText, FiHome, FiMoreHorizontal, FiPlus, FiSearch, FiTrash2, FiX } from 'react-icons/fi';
+import { FiChevronDown, FiFileText, FiHome, FiMessageCircle, FiMoreHorizontal, FiPlus, FiSearch, FiTrash2, FiX } from 'react-icons/fi';
 import { useAuth } from '../hooks/useAuth.js';
 import { pendingAnnotationItems } from '../reader/useReaderAnnotations.js';
 import { listPDFAnnotations } from '../services/annotations.js';
@@ -29,6 +29,7 @@ import { isTauriRuntime } from '../utils/runtime.js';
 // when it is absent.
 import * as canvasModel from './canvasModel.js';
 import CanvasWorkspace from './CanvasWorkspace.jsx';
+import FloatingAssistant from './FloatingAssistant.jsx';
 
 const { layoutPdfPages, pdfAnnotationToElements, stripPdfPageImages } = canvasModel;
 
@@ -214,6 +215,11 @@ export default function NotesApp() {
   // from a previous canvas can never render under a newly opened one.
   const [pdfPageLoaderState, setPdfPageLoaderState] = useState({ documentPath: '', loader: null });
   const [pdfUnavailableFor, setPdfUnavailableFor] = useState({ canvasId: null, documentPath: '', unavailable: false });
+  // Revision resolved for the current canvas's PDF pages (see the PDF
+  // integration effect below): the floating assistant scopes its chat to
+  // the linked document with this revision when it is known.
+  const [pdfRevisionState, setPdfRevisionState] = useState({ canvasId: null, documentPath: '', revision: '' });
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const [importedBanner, setImportedBanner] = useState({ canvasId: null, documentPath: '', count: 0 });
   const [importBannerDismissed, setImportBannerDismissed] = useState(false);
   const [notesMenuOpen, setNotesMenuOpen] = useState(false);
@@ -281,6 +287,7 @@ export default function NotesApp() {
     setNotesMenuOpen(false);
     setNotesMenuDeleteArmed(false);
     setTemplateMenuOpen(false);
+    setAssistantOpen(false);
   }, [currentCanvas?.id]);
 
   useEffect(() => {
@@ -724,6 +731,7 @@ export default function NotesApp() {
       pdfContextRef.current = contextKey;
       setPdfPageLoaderState({ documentPath: '', loader: null });
       setPdfUnavailableFor({ canvasId: currentCanvasId, documentPath: currentDocumentPath || '', unavailable: false });
+      setPdfRevisionState({ canvasId: currentCanvasId, documentPath: currentDocumentPath || '', revision: '' });
       setImportedBanner({ canvasId: currentCanvasId, documentPath: currentDocumentPath || '', count: 0 });
       setImportBannerDismissed(false);
     }
@@ -780,6 +788,11 @@ export default function NotesApp() {
         canvasId: contextCanvasId,
         documentPath: contextDocumentPath,
         unavailable: !proxy || revisionFailed,
+      });
+      setPdfRevisionState({
+        canvasId: contextCanvasId,
+        documentPath: contextDocumentPath,
+        revision: sourceRevision || '',
       });
       // Per spec, a failed revision (or PDF load) imports no pages: the
       // canvas remains fully usable and the subtle notice above explains
@@ -1081,6 +1094,11 @@ export default function NotesApp() {
     && pdfPageLoaderState.documentPath === currentCanvas.documentPath
     && typeof pdfPageLoaderState.loader === 'function'
   ) ? pdfPageLoaderState.loader : null;
+  const currentSourceRevision = (
+    currentCanvas?.documentPath
+    && pdfRevisionState.documentPath === currentCanvas.documentPath
+    && String(pdfRevisionState.canvasId) === String(currentCanvas.id)
+  ) ? (pdfRevisionState.revision || '') : '';
   const currentSection = canonicalSection(currentCanvas?.section);
   // A canvas opened by deep link may not be in the canvases list yet:
   // offer its own section as an extra option so the select never shows
@@ -1362,6 +1380,24 @@ export default function NotesApp() {
               loadPdfPageImage={loadPdfPageImageForCurrent || undefined}
               initialPdfPageIndex={route.page || 0}
             />
+            <FloatingAssistant
+              open={assistantOpen}
+              onClose={() => setAssistantOpen(false)}
+              documentPath={currentCanvas.documentPath || ''}
+              sourceRevision={currentSourceRevision}
+              canvasId={currentCanvas.id}
+              canvasTitle={currentCanvas.title || ''}
+              authenticated={isAuthenticated}
+            />
+            <button
+              type="button"
+              className="notes-assistant-fab"
+              aria-label="Ouvrir l’assistant"
+              aria-expanded={assistantOpen}
+              onClick={() => setAssistantOpen((value) => !value)}
+            >
+              <FiMessageCircle aria-hidden="true" />
+            </button>
           </>
         ) : (
           <div className="notes-empty">
