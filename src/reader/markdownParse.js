@@ -606,6 +606,78 @@ function startsBlock(line) {
 
 export const MAX_MARKDOWN_CHARS = 64000;
 
+/** Inline tokens -> plain text (graph labels carry the FULL text). */
+function inlineToPlain(tokens) {
+  if (!Array.isArray(tokens)) return '';
+  let out = '';
+  for (const token of tokens) {
+    switch (token?.type) {
+      case 'text':
+      case 'code':
+        out += token.value ?? '';
+        break;
+      case 'strong':
+      case 'emphasis':
+        out += inlineToPlain(token.children);
+        break;
+      case 'link':
+        out += token.label ? `${token.label}` : (token.url ?? '');
+        break;
+      case 'file':
+        out += token.label || token.path || '';
+        break;
+      case 'break':
+        out += ' ';
+        break;
+      default:
+        break;
+    }
+  }
+  return out.trim();
+}
+
+/**
+ * Hierarchical structure of an answer for the graph view: headings become
+ * branches (by level), list items / paragraphs / code become leaves under
+ * the current heading. Labels keep the whole text (the view wraps and
+ * zooms, it never clips). Artifacts and file groups are skipped.
+ */
+export function buildAnswerGraph(text) {
+  const roots = [];
+  const stack = [];
+  let seq = 0;
+  const push = (node) => {
+    const entry = { ...node, id: `g${seq}`, children: [] };
+    seq += 1;
+    if (entry.type === 'heading') {
+      while (stack.length && stack[stack.length - 1].level >= entry.level) stack.pop();
+      const parent = stack[stack.length - 1] || null;
+      if (parent) parent.node.children.push(entry);
+      else roots.push(entry);
+      stack.push({ level: entry.level, node: entry });
+      return;
+    }
+    const parent = stack[stack.length - 1] || null;
+    if (parent) parent.node.children.push(entry);
+    else roots.push(entry);
+  };
+  for (const block of parseMarkdownBlocks(text || '')) {
+    if (block.type === 'heading') {
+      push({ type: 'heading', level: block.level, text: inlineToPlain(block.inline) });
+    } else if (block.type === 'list') {
+      for (const item of block.items) {
+        push({ type: 'item', text: inlineToPlain(Array.isArray(item) ? item : item?.inline) });
+      }
+    } else if (block.type === 'paragraph' || block.type === 'blockquote') {
+      const value = inlineToPlain(block.inline);
+      if (value) push({ type: 'paragraph', text: value });
+    } else if (block.type === 'code') {
+      push({ type: 'code', text: String(block.text || '').slice(0, 2000) });
+    }
+  }
+  return roots;
+}
+
 /**
  * Groups runs of consecutive paragraphs made only of file tokens into one
  * {type:'file-group', items:[{path,label}]} block, so a list of documents

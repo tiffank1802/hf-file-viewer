@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   applyMarkdownWrap,
+  buildAnswerGraph,
   groupFileParagraphs,
   isSafeMarkdownUrl,
   parseChartSpec,
@@ -568,6 +569,19 @@ test('sanitizeSvgMarkup fails closed without DOMParser (node)', () => {
   assert.deepEqual(sanitizeSvgMarkup('<svg><script>alert(1)</script></svg>'), { ok: false });
   assert.deepEqual(sanitizeSvgMarkup(null), { ok: false });
   assert.deepEqual(sanitizeSvgMarkup(''), { ok: false });
+});
+
+test('buildAnswerGraph nests items and paragraphs under their headings', () => {
+  const graph = buildAnswerGraph('## Titre\n\n### Sous-titre\n\n- un\n- deux\n\nParagraphe final.');
+  assert.equal(graph.length, 1);
+  assert.equal(graph[0].text, 'Titre');
+  assert.equal(graph[0].type, 'heading');
+  assert.equal(graph[0].children.length, 1);
+  const sub = graph[0].children[0];
+  assert.equal(sub.text, 'Sous-titre');
+  // The paragraph after the list stays under the last heading (stack).
+  assert.deepEqual(sub.children.map((node) => node.text), ['un', 'deux', 'Paragraphe final.']);
+  assert.deepEqual(buildAnswerGraph(''), []);
 });
 
 test('consecutive file-only paragraphs group into one compact list', () => {

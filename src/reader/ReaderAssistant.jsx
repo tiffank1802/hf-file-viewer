@@ -30,10 +30,6 @@ import { newlyStreamedCitations } from './streamCitations';
 // intent on submit instead of collapsing to the generic 'explain'.
 const DOCUMENT_PRESET_INTENTS = new Set(['summary', 'explain-block']);
 
-// Primed (not auto-sent) by the per-answer "Graphe" button: asks the
-// assistant to re-express its previous answer as a chart or schema.
-const GRAPH_REQUEST_PROMPT = 'Représente ta réponse précédente sous forme de graphe : un artefact ```chart (JSON {type,title,data:[{label,value}]}) si elle contient des chiffres, sinon un ```svg de schéma structurel (max 8 nœuds, texte court). Réponds brièvement.';
-
 // History entries kept for this document: the inline strip shows the
 // first 5, the full panel receives all 20 (its historical cap).
 const HISTORY_STRIP_LIMIT = 5;
@@ -766,10 +762,6 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
                 message={message}
                 citations={message.citations}
                 onCitation={onCitation}
-                onRequestGraph={message.role === 'assistant' && !message.pending ? () => {
-                  setInput(GRAPH_REQUEST_PROMPT);
-                  inputRef.current?.focus({ preventScroll: true });
-                } : undefined}
               />
             ) : message.pending ? (
               <span className="reader-thinking"><FiLoader aria-hidden="true" /> {message.thinking ? 'Le modèle réfléchit…' : 'Recherche des preuves…'}</span>

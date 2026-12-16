@@ -160,7 +160,9 @@ test('Go + PDF.js : citation réelle, confidentialité du prompt et annulation d
   await openPDF(page, stack);
   await addNote(page, 'Secret privé à ne pas transmettre.');
   await selectText(page);
-  await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+  await page.getByRole('button', { name: 'Actions IA' }).click();
+
+  await page.getByRole('menuitem', { name: 'Expliquer' }).click();
   await expect(page.locator('.reader-selection-card')).toContainText('Energie cinetique');
   await page.getByRole('button', { name: 'Envoyer la question' }).click();
   await expect(page.locator('.reader-message.assistant').last()).toContainText('La vitesse intervient au carré');
@@ -263,7 +265,9 @@ test('Go + transport Tauri simulé : plages PDF, session, flux IPC et annulation
     expect([...stack.state.rows.values()][0].data.userId).toBe('alice');
 
     await selectText(page);
-    await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+    await page.getByRole('button', { name: 'Actions IA' }).click();
+
+    await page.getByRole('menuitem', { name: 'Expliquer' }).click();
     await page.getByRole('button', { name: 'Envoyer la question' }).click();
     await expect(page.locator('.reader-message.assistant').last()).toContainText('La vitesse intervient au carré');
     await page.getByLabel('Question à l’assistant du document').fill('Attends volontairement avant de répondre.');
@@ -294,7 +298,9 @@ test('Go + PDF.js sur mobile émulé : note persistée et assistant sur la séle
     await selectText(page);
     const reading = () => page.locator('.reader-document').evaluate((node) => [node.scrollTop, node.scrollLeft]);
     const before = await reading();
-    await page.getByRole('button', { name: 'Poser une question', exact: true }).click();
+    await page.getByRole('button', { name: 'Actions IA' }).click();
+
+    await page.getByRole('menuitem', { name: 'Poser une question' }).click();
     await expect(page.locator('.reader-selection-card')).toContainText('Energie cinetique');
     expect(stack.state.prompts).toHaveLength(0);
     await expect(page.locator('.reader-panel-backdrop')).toHaveCount(0);

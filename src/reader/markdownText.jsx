@@ -1,6 +1,7 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { FiActivity } from 'react-icons/fi';
 import CitationLink from '../components/CitationLink';
+import AnswerGraph from './AnswerGraph';
 import { ArtifactRenderer, FileReference } from './artifacts';
 import { groupFileParagraphs, isSafeMarkdownUrl, parseMarkdownBlocks } from './markdownParse';
 
@@ -31,7 +32,8 @@ export function MarkdownText({ text, className, onToggleTask }) {
   );
 }
 
-export function AssistantMessageBody({ message, citations, onCitation, onToggleTask, onRequestGraph }) {
+export function AssistantMessageBody({ message, citations, onCitation, onToggleTask }) {
+  const [graphOpen, setGraphOpen] = useState(false);
   const rawText = typeof message === 'string'
     ? message
     : message?.text ?? message?.content ?? '';
@@ -58,6 +60,12 @@ export function AssistantMessageBody({ message, citations, onCitation, onToggleT
     if (citation) {
       return <CitationLink key={key} citation={citation} onOpen={onCitation} compact />;
     }
+    // No citations at all: the marker is just model text (the answer often
+    // contains [S1]… with an empty evidence table) — never flag it as an
+    // error. With citations present, an unknown id is worth flagging.
+    if (citationList.length === 0) {
+      return <span key={key}>[{id}]</span>;
+    }
     return <span key={key} className="reader-unverified-citation">[citation non vérifiée]</span>;
   };
 
@@ -66,17 +74,19 @@ export function AssistantMessageBody({ message, citations, onCitation, onToggleT
   return (
     <div className="md-body">
       {renderBlocks(blocks, citationForId, onToggleTask)}
-      {typeof onRequestGraph === 'function' && source.trim() && (
+      {source.trim() && (
         <button
           type="button"
           className="md-graph-button"
-          aria-label="Demander un graphe de cette réponse"
-          onClick={() => onRequestGraph(source)}
+          aria-expanded={graphOpen}
+          aria-label={graphOpen ? 'Masquer le graphe de cette réponse' : 'Afficher le graphe de cette réponse'}
+          onClick={() => setGraphOpen((open) => !open)}
         >
           <FiActivity aria-hidden="true" />
-          Graphe
+          {graphOpen ? 'Masquer le graphe' : 'Graphe'}
         </button>
       )}
+      {graphOpen && <AnswerGraph text={source} />}
     </div>
   );
 }

@@ -49,6 +49,19 @@ export default function App() {
   const [notesRoute, setNotesRoute] = useState(() => window.location.pathname.startsWith('/notes'));
   const readerReturnUrl = useRef('/');
   const readerOpenedHere = useRef(false);
+  // Returning to the canvas: a notes surface that opens the classic reader
+  // stores its URL here (full navigation), so the reader can offer a way back.
+  useEffect(() => {
+    if (!readerFile) return;
+    try {
+      const stored = window.sessionStorage.getItem('enise-reader-return');
+      if (stored && stored.startsWith('/notes') && !readerReturnUrl.current.startsWith('/notes')) {
+        readerReturnUrl.current = stored;
+      }
+    } catch {
+      // Storage unavailable: no return link, the reader still works.
+    }
+  }, [readerFile]);
   const [searchState, setSearchState] = useState({ open: false, mode: 'search', sequence: 0 });
   const [authPanel, setAuthPanel] = useState({ open: false, mode: 'signin' });
   const [downloadOpen, setDownloadOpen] = useState(false);
@@ -167,6 +180,15 @@ export default function App() {
       ? readerReturnUrl.current
       : '/';
     window.history.replaceState({}, '', target);
+    // The notes app is route-driven by state, not only by URL: re-enter it.
+    if (target.startsWith('/notes')) setNotesRoute(true);
+  }, []);
+
+  const returnToCanvas = useCallback(() => {
+    const target = readerReturnUrl.current.startsWith('/notes') ? readerReturnUrl.current : '/notes';
+    setReaderFile(null);
+    window.history.replaceState({}, '', target);
+    setNotesRoute(true);
   }, []);
 
   const toggleFavorite = favorites.toggle;
@@ -243,6 +265,7 @@ export default function App() {
             authenticated={auth.isAuthenticated}
             onRequireAuth={() => openAuth('signin')}
             onClose={closeReader}
+            onReturnToCanvas={returnToCanvas}
           />
         </Suspense>
         <AuthPanel

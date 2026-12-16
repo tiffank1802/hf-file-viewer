@@ -45,6 +45,7 @@ export default function DocumentWorkspace({
   authenticated = false,
   onRequireAuth,
   onClose,
+  onReturnToCanvas,
 }) {
   const documentFile = normalizeBucketItem(file || {});
   const initial = Math.max(1, Number(initialPage) || 1);
@@ -58,6 +59,7 @@ export default function DocumentWorkspace({
   const [assistantOpen, setAssistantOpen] = useState(() => !isMobileReader());
   const [noteSelection, setNoteSelection] = useState(null);
   const [geometryMode, setGeometryMode] = useState('');
+  const [aiMenuOpen, setAiMenuOpen] = useState(false);
   const [pdfDocument, setPdfDocument] = useState(null);
   const [pdfTargetPage, setPdfTargetPage] = useState(initial);
   const [pageCount, setPageCount] = useState(0);
@@ -595,6 +597,7 @@ export default function DocumentWorkspace({
         title={readerMetadata?.title || documentFile.name}
         path={documentFile.path}
         pdfView={viewMode === 'pdf'}
+        onReturnToCanvas={onReturnToCanvas}
         page={session.activePage}
         pageCount={pageCount}
         zoom={zoom}
@@ -736,11 +739,27 @@ export default function DocumentWorkspace({
           aria-label="Actions sur la sélection"
         >
           <button type="button" disabled={!ready || session.staleRevision || annotations.saving} onClick={() => void keepHighlight()}>Surligner</button>
-          <button type="button" disabled={!ready || session.staleRevision || annotations.saving} onClick={startNote}>Ajouter une note</button>
-          <button type="button" disabled={!ready || session.staleRevision} onClick={() => askSelection({})}>Poser une question</button>
-          {ACTIONS.map((action) => (
-            <button key={action.label} type="button" disabled={!ready || session.staleRevision} onClick={() => askSelection(action)}>{action.label}</button>
-          ))}
+          <button type="button" aria-label="Ajouter une note" disabled={!ready || session.staleRevision || annotations.saving} onClick={startNote}>Note</button>
+          <div className="reader-ai-menu-wrap">
+            <button
+              type="button"
+              aria-label="Actions IA"
+              aria-haspopup="menu"
+              aria-expanded={aiMenuOpen}
+              disabled={!ready || session.staleRevision}
+              onClick={() => setAiMenuOpen((open) => !open)}
+            >
+              IA ▾
+            </button>
+            {aiMenuOpen && (
+              <div className="reader-ai-menu" role="menu" aria-label="Actions IA sur la sélection">
+                <button type="button" role="menuitem" onClick={() => { setAiMenuOpen(false); askSelection({}); }}>Poser une question</button>
+                {ACTIONS.map((action) => (
+                  <button key={action.label} type="button" role="menuitem" onClick={() => { setAiMenuOpen(false); askSelection(action); }}>{action.label}</button>
+                ))}
+              </div>
+            )}
+          </div>
           <button type="button" className="close" onClick={clearSelection} aria-label="Fermer les actions de sélection"><FiX aria-hidden="true" /></button>
         </div>
       )}

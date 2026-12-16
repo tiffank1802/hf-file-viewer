@@ -28,10 +28,6 @@ const MAX_INPUT_LENGTH = 4000;
 // Restored conversations show at most their last 20 turns in the log.
 const RESTORED_LIMIT = 20;
 
-// Primed (not auto-sent) by the per-answer "Graphe" button: asks the
-// assistant to re-express its previous answer as a chart or schema.
-const GRAPH_REQUEST_PROMPT = 'Représente ta réponse précédente sous forme de graphe : un artefact ```chart (JSON {type,title,data:[{label,value}]}) si elle contient des chiffres, sinon un ```svg de schéma structurel (max 8 nœuds, texte court). Réponds brièvement.';
-
 function documentBasename(path) {
   return String(path || '').split('/').filter(Boolean).at(-1) || String(path || '');
 }
@@ -611,10 +607,6 @@ export default function FloatingAssistant({
                   message={message}
                   citations={message.citations}
                   onCitation={(citation) => handleCitation(message.id, citation)}
-                  onRequestGraph={!message.pending ? () => {
-                    setInput(GRAPH_REQUEST_PROMPT);
-                    inputRef.current?.focus({ preventScroll: true });
-                  } : undefined}
                 />
               ) : message.pending ? (
                 <span className="notes-float-thinking">

@@ -894,6 +894,28 @@
   /* Assistant actions */
   .md-graph-button { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; margin-top: 4px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--green-dark); font-size: .68rem; cursor: pointer; }
   .md-graph-button:hover { background: var(--accent-surface); color: var(--accent-on-surface); border-color: var(--green); }
+  .md-graph { margin: .55em 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--surface); }
+  .md-graph-controls { display: flex; align-items: center; gap: 4px; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+  .md-graph-controls button { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 24px; padding: 0 7px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-soft); font-size: .66rem; font-weight: 700; cursor: pointer; }
+  .md-graph-controls button:hover { background: var(--accent-surface); color: var(--accent-on-surface); }
+  .md-graph-viewport { max-height: 340px; overflow: auto; padding: 12px; }
+  .md-graph-roots { margin: 0; padding: 0; list-style: none; transition: transform 120ms ease; }
+  .md-graph-children { margin: 0; padding: 0; list-style: none; }
+  .md-graph-node { position: relative; margin: 0 0 6px 14px; padding: 2px 0 2px 12px; border-left: 1px solid var(--line); }
+  .md-graph-roots > .md-graph-node { margin-left: 0; }
+  .md-graph-node::before { content: ''; position: absolute; left: -1px; top: 14px; width: 9px; height: 1px; background: var(--line); }
+  .md-graph-roots > .md-graph-node::before { display: none; }
+  .md-graph-label { display: inline-block; max-width: 100%; padding: 3px 9px; border-radius: 8px; background: var(--accent-surface); color: var(--accent-on-surface); font-size: .72rem; line-height: 1.5; overflow-wrap: anywhere; white-space: normal; }
+  .md-graph-node.is-heading > .md-graph-label { font-weight: 750; }
+  .md-graph-node.is-item > .md-graph-label { background: var(--surface); border: 1px solid var(--line); color: var(--ink); }
+  .md-graph-node.is-code > .md-graph-label { font-family: ui-monospace, Menlo, monospace; white-space: pre-wrap; }
+  @media (max-width: 760px) { .md-graph-viewport { max-height: 50dvh; } }
+  /* Compact reader selection bar (Apple HIG: fewer, grouped controls). */
+  .reader-selection-toolbar { gap: 4px; padding: 4px 6px; }
+  .reader-selection-toolbar button { padding: 5px 8px; font-size: .64rem; }
+  .reader-ai-menu-wrap { position: relative; display: inline-flex; }
+  .reader-ai-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; display: grid; gap: 2px; min-width: 150px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-md); }
+  .reader-ai-menu button { justify-content: flex-start; width: 100%; text-align: left; }
 }
 
 @layer responsive {
@@ -2395,6 +2417,13 @@ rect.reader-pdf-shape { fill: rgba(255, 205, 48, .17); }
 .notes-tree-retry:hover { background: var(--green-pale); }
 
 .notes-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
+.notes-sidebar { position: relative; }
+.notes-sidebar-resize { position: absolute; z-index: 6; top: 0; right: -3px; bottom: 0; width: 6px; cursor: col-resize; touch-action: none; }
+.notes-sidebar-resize:hover, .notes-sidebar-resize:active { background: rgba(0, 122, 94, 0.28); }
+.notes-editor-head { position: relative; }
+.notes-head-resize { position: absolute; z-index: 6; left: 0; right: 0; bottom: -3px; height: 6px; cursor: row-resize; touch-action: none; }
+.notes-head-resize:hover, .notes-head-resize:active { background: rgba(0, 122, 94, 0.28); }
+@media (max-width: 860px) { .notes-sidebar-resize, .notes-head-resize { display: none; } }
 .notes-editor-head {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--surface);

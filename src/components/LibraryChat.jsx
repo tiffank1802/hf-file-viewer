@@ -24,10 +24,6 @@ const STUDY_ACTIONS = [
   { label: 'Notions essentielles', intent: 'explain', question: 'Quelles sont les notions essentielles à comprendre dans ce document ?' },
 ];
 
-// Primed (not auto-sent) by the per-answer "Graphe" button: asks the
-// assistant to re-express its previous answer as a chart or schema.
-const GRAPH_REQUEST_PROMPT = 'Représente ta réponse précédente sous forme de graphe : un artefact ```chart (JSON {type,title,data:[{label,value}]}) si elle contient des chiffres, sinon un ```svg de schéma structurel (max 8 nœuds, texte court). Réponds brièvement.';
-
 const KIND_LABEL = {
   folder: 'Dossier',
   pdf: 'PDF',
@@ -505,13 +501,6 @@ export default function LibraryChat({
       ? activeOption.label
       : 'Bibliothèque';
 
-  // "Graphe" button on an assistant answer: prime the composer with the
-  // graph request (the user reviews and sends it themselves).
-  const requestGraph = useCallback(() => {
-    setInput(GRAPH_REQUEST_PROMPT);
-    inputRef.current?.focus();
-  }, []);
-
   return (
     <>
       <button
@@ -683,11 +672,7 @@ export default function LibraryChat({
                   <p className="library-chat-engine">Lecture des documents…</p>
                 )}
                 {message.text && (
-                  <AnswerText
-                    message={message}
-                    onCitation={openCitation}
-                    onRequestGraph={message.role === 'assistant' && !message.pending ? requestGraph : undefined}
-                  />
+                  <AnswerText message={message} onCitation={openCitation} />
                 )}
                 {message.citations?.length > 0 && (
                   <div className="library-chat-citations" aria-label="Citations du document">
@@ -895,14 +880,13 @@ function DocumentCard({ doc, onOpen }) {
 // chart/svg/html artifacts, plus [Sn] markers rendered as compact
 // citation chips through onCitation. The clickable citation list and
 // the document cards stay rendered by LibraryChat below the answer.
-function AnswerText({ message, onCitation, onRequestGraph }) {
+function AnswerText({ message, onCitation }) {
   const adapted = adaptLibraryMessage(message);
   return (
     <AssistantMessageBody
       message={adapted.text}
       citations={adapted.citations}
       onCitation={onCitation}
-      onRequestGraph={onRequestGraph}
     />
   );
 }

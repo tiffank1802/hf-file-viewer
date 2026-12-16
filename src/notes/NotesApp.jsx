@@ -45,6 +45,41 @@ const { layoutPdfPages, pdfAnnotationToElements, stripPdfPageImages } = canvasMo
 
 const SAVE_DEBOUNCE_MS = 800;
 
+// Resizable chrome (sidebar width, editor title-bar height), persisted.
+const SIDEBAR_WIDTH_KEY = 'enise-notes-sidebar-width';
+const HEAD_HEIGHT_KEY = 'enise-notes-head-height';
+const SIDEBAR_MIN = 220;
+const SIDEBAR_MAX = 520;
+const HEAD_MIN = 44;
+const HEAD_MAX = 160;
+
+function readStoredSize(key, fallback, min, max) {
+  try {
+    const value = Number(window.localStorage.getItem(key));
+    if (!Number.isFinite(value) || value < min || value > max) return fallback;
+    return value;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Remember the current notes URL so the reader can offer a way back. */
+function rememberReaderReturn() {
+  try {
+    window.sessionStorage.setItem('enise-reader-return', `${window.location.pathname}${window.location.search}`);
+  } catch {
+    // Storage unavailable: no return link, the reader still works.
+  }
+}
+
+function storeSize(key, value) {
+  try {
+    window.localStorage.setItem(key, String(Math.round(value)));
+  } catch {
+    // Blocked storage: the size simply does not persist.
+  }
+}
+
 const DEFAULT_SECTION = 'Notes';
 const DEFAULT_BACKGROUND = 'dots';
 const NOTES_SECTIONS_STORAGE_KEY = 'enise-notes-sections';
@@ -223,6 +258,52 @@ export default function NotesApp() {
   const [importedBanner, setImportedBanner] = useState({ canvasId: null, documentPath: '', count: 0 });
   const [importBannerDismissed, setImportBannerDismissed] = useState(false);
   const [notesMenuOpen, setNotesMenuOpen] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(() => readStoredSize(SIDEBAR_WIDTH_KEY, 280, SIDEBAR_MIN, SIDEBAR_MAX));
+  const [headHeight, setHeadHeight] = useState(() => readStoredSize(HEAD_HEIGHT_KEY, HEAD_MIN, HEAD_MIN, HEAD_MAX));
+
+  // Pointer-driven resize for the notes sidebar (vertical) and the editor
+  // title bar (horizontal), clamped and persisted on pointerup.
+  const beginResize = (event, { axis, start, min, max, apply, persist }) => {
+    event.preventDefault();
+    const startCoord = axis === 'x' ? event.clientX : event.clientY;
+    const startValue = start;
+    const target = event.currentTarget;
+    target.setPointerCapture?.(event.pointerId);
+    // Track the latest value locally: state inside this closure is stale
+    // by the time pointerup persists it.
+    let latest = startValue;
+    const onMove = (moveEvent) => {
+      const delta = (axis === 'x' ? moveEvent.clientX : moveEvent.clientY) - startCoord;
+      latest = Math.min(max, Math.max(min, startValue + delta));
+      apply(latest);
+    };
+    const onUp = () => {
+      target.releasePointerCapture?.(event.pointerId);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      persist(latest);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const beginSidebarResize = (event) => beginResize(event, {
+    axis: 'x',
+    start: sidebarWidth,
+    min: SIDEBAR_MIN,
+    max: SIDEBAR_MAX,
+    apply: setSidebarWidth,
+    persist: (value) => storeSize(SIDEBAR_WIDTH_KEY, value),
+  });
+
+  const beginHeadResize = (event) => beginResize(event, {
+    axis: 'y',
+    start: headHeight,
+    min: HEAD_MIN,
+    max: HEAD_MAX,
+    apply: setHeadHeight,
+    persist: (value) => storeSize(HEAD_HEIGHT_KEY, value),
+  });
   const [notesMenuDeleteArmed, setNotesMenuDeleteArmed] = useState(false);
   const notesMenuRef = useRef(null);
   // Sections (OneNote-style tabs): knownSections holds names created
@@ -1110,7 +1191,10 @@ export default function NotesApp() {
 
   return (
     <div className="notes-app">
-      <aside className="notes-sidebar">
+      <aside
+        className="notes-sidebar"
+        style={{ width: sidebarWidth, flexBasis: sidebarWidth }}
+      >
         <div className="notes-sidebar-head">
           <h1>Mes notes</h1>
           <a className="notes-home-link" href="/" aria-label="Retour à l’accueil">
@@ -1194,7 +1278,10 @@ export default function NotesApp() {
                     href={`/read?path=${encodeURIComponent(item.documentPath)}`}
                     title="Ouvrir le PDF associé"
                     aria-label={`Ouvrir le PDF associé à ${item.title || 'Sans titre'}`}
-                    onClick={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      rememberReaderReturn();
+                    }}
                   >
                     <FiFileText aria-hidden="true" />
                   </a>
@@ -1213,6 +1300,14 @@ export default function NotesApp() {
           })}
         </ul>
         {loadingList ? <p className="notes-list-status">Chargement…</p> : null}
+        <div
+          className="notes-sidebar-resize"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Redimensionner la liste des notes"
+          title="Glisser pour redimensionner"
+          onPointerDown={beginSidebarResize}
+        />
       </aside>
 
       <nav className="notes-sections" aria-label="Sections">
@@ -1268,7 +1363,7 @@ export default function NotesApp() {
       <main className="notes-main">
         {currentCanvas ? (
           <>
-            <div className="notes-editor-head">
+            <div className="notes-editor-head" style={{ minHeight: headHeight }}>
               <input
                 className="notes-title-input"
                 value={currentCanvas.title || ''}
@@ -1323,6 +1418,7 @@ export default function NotesApp() {
                       <a
                         className="notes-menu-canvas"
                         href={`/read?path=${encodeURIComponent(currentCanvas.documentPath)}`}
+                        onClick={() => rememberReaderReturn()}
                       >
                         <FiFileText aria-hidden="true" /> Ouvrir le PDF
                       </a>
@@ -1349,6 +1445,14 @@ export default function NotesApp() {
                   </div>
                 ) : null}
               </div>
+              <div
+                className="notes-head-resize"
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Redimensionner la barre de titre"
+                title="Glisser pour redimensionner"
+                onPointerDown={beginHeadResize}
+              />
             </div>
             {importedCountForCurrent > 0 && !importBannerDismissed ? (
               <p className="notes-notice" role="status">

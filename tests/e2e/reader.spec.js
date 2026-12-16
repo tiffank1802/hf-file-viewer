@@ -171,7 +171,9 @@ test('sélection structurée → IA citée → retour au bloc → note persisté
 
   await expect(page.getByRole('heading', { name: 'Énergie cinétique' })).toBeVisible();
   await selectStructuredText(page);
-  await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+  await page.getByRole('button', { name: 'Actions IA' }).click();
+
+  await page.getByRole('menuitem', { name: 'Expliquer' }).click();
   await page.getByRole('button', { name: 'Envoyer la question' }).click();
 
   await expect(page.getByText('La vitesse intervient au carré')).toBeVisible();
@@ -388,7 +390,9 @@ test('PDF unifié : citation de sélection et annulation de la réponse', async 
   const state = await mockUnifiedPDF(page);
   await page.goto(`/read?path=${encodeURIComponent(PDF_PATH)}`);
   await selectPDFText(page);
-  await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+  await page.getByRole('button', { name: 'Actions IA' }).click();
+
+  await page.getByRole('menuitem', { name: 'Expliquer' }).click();
   await page.getByRole('button', { name: 'Envoyer la question' }).click();
   await expect(page.getByText(/La vitesse intervient au carré/).first()).toBeVisible();
   expect(state.chats[0].scope.anchor.schemaVersion).toBe('pdf-anchor/v1');
@@ -425,7 +429,9 @@ test('PDF unifié : surlignage pendant le flux, avant done, sans voler le scroll
   });
   await page.goto(`/read?path=${encodeURIComponent(PDF_PATH)}`);
   await selectPDFText(page);
-  await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+  await page.getByRole('button', { name: 'Actions IA' }).click();
+
+  await page.getByRole('menuitem', { name: 'Expliquer' }).click();
   const frame = page.locator('.reader-document');
   await openReaderMenu(page);
   const pageInput = page.locator('.reader-page-controls input[type="number"]');
@@ -450,7 +456,9 @@ test('PDF unifié : la citation devient permanente quand la réponse est termin�
   await mockUnifiedPDF(page);
   await page.goto(`/read?path=${encodeURIComponent(PDF_PATH)}`);
   await selectPDFText(page);
-  await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+  await page.getByRole('button', { name: 'Actions IA' }).click();
+
+  await page.getByRole('menuitem', { name: 'Expliquer' }).click();
   await page.getByRole('button', { name: 'Envoyer la question' }).click();
   await expect(page.getByText(/La vitesse intervient au carré/).first()).toBeVisible();
   await expect(page.locator('.reader-highlight.citation')).toHaveCount(1);
@@ -468,7 +476,9 @@ test('PDF unifié : une erreur de flux efface l’aperçu de citation', async ({
   });
   await page.goto(`/read?path=${encodeURIComponent(PDF_PATH)}`);
   await selectPDFText(page);
-  await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+  await page.getByRole('button', { name: 'Actions IA' }).click();
+
+  await page.getByRole('menuitem', { name: 'Expliquer' }).click();
   await page.getByRole('button', { name: 'Envoyer la question' }).click();
   await expect(page.getByText('Le service IA a échoué.', { exact: true })).toBeVisible();
   await expect(page.locator('.reader-highlight.citation')).toHaveCount(0);
@@ -484,7 +494,9 @@ test('PDF unifié : une référence [Sn] inconnue ne devient pas une ancre', asy
   });
   await page.goto(`/read?path=${encodeURIComponent(PDF_PATH)}`);
   await selectPDFText(page);
-  await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+  await page.getByRole('button', { name: 'Actions IA' }).click();
+
+  await page.getByRole('menuitem', { name: 'Expliquer' }).click();
   await page.getByRole('button', { name: 'Envoyer la question' }).click();
   await expect(page.locator('.reader-unverified-citation')).toBeVisible();
   await expect(page.locator('.reader-highlight.citation')).toHaveCount(0);
@@ -495,7 +507,9 @@ test('PDF unifié : sélection conservée après envoi et citation retrouvée ap
   await mockUnifiedPDF(page);
   await page.goto(`/read?path=${encodeURIComponent(PDF_PATH)}`);
   await selectPDFText(page);
-  await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+  await page.getByRole('button', { name: 'Actions IA' }).click();
+
+  await page.getByRole('menuitem', { name: 'Expliquer' }).click();
   const toolbar = page.getByRole('toolbar', { name: 'Actions sur la sélection' });
   await expect(toolbar).toBeVisible();
   await page.getByRole('button', { name: 'Envoyer la question' }).click();
@@ -683,7 +697,9 @@ test('PDF unifié sur mobile : expliquer une sélection ouvre le flux IA sans an
   const state = await mockUnifiedPDF(page);
   await page.goto(`/read?path=${encodeURIComponent(PDF_PATH)}`);
   await selectPDFText(page);
-  await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+  await page.getByRole('button', { name: 'Actions IA' }).click();
+
+  await page.getByRole('menuitem', { name: 'Expliquer' }).click();
   await expect(page.getByRole('complementary', { name: 'Assistant du document' })).toBeVisible();
   await page.getByRole('button', { name: 'Envoyer la question' }).click();
   await expect(page.getByText('La vitesse intervient au carré')).toBeVisible();
@@ -697,7 +713,9 @@ test('PDF unifié : un double clic rapide ne lance pas deux réponses concurrent
   const state = await mockUnifiedPDF(page);
   await page.goto(`/read?path=${encodeURIComponent(PDF_PATH)}`);
   await selectPDFText(page);
-  await page.getByRole('button', { name: 'Expliquer', exact: true }).click();
+  await page.getByRole('button', { name: 'Actions IA' }).click();
+
+  await page.getByRole('menuitem', { name: 'Expliquer' }).click();
   const send = page.getByRole('button', { name: 'Envoyer la question' });
   await expect(send).toBeEnabled();
   await send.evaluate((button) => {

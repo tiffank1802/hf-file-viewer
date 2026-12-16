@@ -39,6 +39,7 @@ export default function ReaderHeader({
   onToggleSidebar,
   onToggleAssistant,
   onAnnotate,
+  onReturnToCanvas,
   saveStatus = null,
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -99,6 +100,17 @@ export default function ReaderHeader({
         </button>
         {menuOpen && (
           <div className="reader-menu" aria-label="Menu du lecteur">
+            {onReturnToCanvas && (
+              <button
+                type="button"
+                className="reader-menu-item"
+                onClick={() => { closeMenu(); onReturnToCanvas(); }}
+                aria-label="Retour au canvas"
+                title="Revenir au canvas infini"
+              >
+                <FiGrid aria-hidden="true" /> Retour au canvas
+              </button>
+            )}
             {onAnnotate && (
               <button
                 type="button"
