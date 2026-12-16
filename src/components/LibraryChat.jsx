@@ -6,7 +6,7 @@ import { CHAT_SURFACE, streamStudyChat } from '../services/studyStream';
 import { useAuth } from '../hooks/useAuth';
 import { parseD1Timestamp } from '../reader/historyEntries';
 import { AssistantMessageBody } from '../reader/markdownText';
-import { adaptLibraryMessage, documentsNotReferencedInText } from '../library/chatMarkdown';
+import { adaptLibraryMessage, documentsNotReferencedInText, mergeSessionEntries } from '../library/chatMarkdown';
 import { getFileKind, normalizeBucketItem, parentPath } from '../utils/files';
 import CitationLink from './CitationLink';
 
@@ -23,6 +23,10 @@ const STUDY_ACTIONS = [
   { label: 'Afficher le plan', intent: 'outline', question: 'Présente le plan détaillé du document et explique brièvement le rôle de chaque partie.' },
   { label: 'Notions essentielles', intent: 'explain', question: 'Quelles sont les notions essentielles à comprendre dans ce document ?' },
 ];
+
+// Primed (not auto-sent) by the per-answer "Graphe" button: asks the
+// assistant to re-express its previous answer as a chart or schema.
+const GRAPH_REQUEST_PROMPT = 'Représente ta réponse précédente sous forme de graphe : un artefact ```chart (JSON {type,title,data:[{label,value}]}) si elle contient des chiffres, sinon un ```svg de schéma structurel (max 8 nœuds, texte court). Réponds brièvement.';
 
 const KIND_LABEL = {
   folder: 'Dossier',
@@ -80,6 +84,14 @@ export default function LibraryChat({
   // D1 conversation for this session (separate from the Go/Appwrite id):
   // reused across turns so one conversation = one history entry.
   const d1ConversationRef = useRef(null);
+  // Bumped on every session reset (fresh study, account change, "Nouvelle
+  // session", opening another conversation) so an append queued by a
+  // previous session cannot overwrite the new session's D1 id.
+  const d1GenerationRef = useRef(0);
+  // Serializes appendLibraryExchange calls: each queued append reads the
+  // D1 id at execution time, so a fast follow-up turn reuses the id the
+  // previous append just created instead of creating a second session.
+  const appendChainRef = useRef(Promise.resolve());
   const inputRef = useRef(null);
   const logRef = useRef(null);
   const followRef = useRef(true);
@@ -116,6 +128,7 @@ export default function LibraryChat({
     setActiveDocument(item);
     setScopeStatus(null);
     setConversationId('');
+    d1GenerationRef.current += 1;
     d1ConversationRef.current = null;
     setMessages([]);
     setHistoryNote('');
@@ -129,6 +142,7 @@ export default function LibraryChat({
     followLatest();
     setMessages([]);
     setConversationId('');
+    d1GenerationRef.current += 1;
     d1ConversationRef.current = null;
     setConversations([]);
     setHistoryNote('');
@@ -195,7 +209,8 @@ export default function LibraryChat({
           : Array.isArray(payload.conversations)
             ? payload.conversations
             : [];
-        setConversations(items);
+        // Dedupe by id so one stored conversation can never list twice.
+        setConversations(mergeSessionEntries(items));
       })
       .catch((error) => {
         if (error.name === 'AbortError') return;
@@ -219,6 +234,7 @@ export default function LibraryChat({
     followLatest();
     clearStoredSession(userId);
     setConversationId('');
+    d1GenerationRef.current += 1;
     d1ConversationRef.current = null;
     setMessages([]);
     setHistoryNote('');
@@ -243,6 +259,11 @@ export default function LibraryChat({
     try {
       const loaded = await loadConversation(id);
       rememberSession(userId, id);
+      // The opened entry is a conversations-API id: seed it as this
+      // session's D1 id so the next turns append to the conversation
+      // that was opened instead of silently starting a new one.
+      d1GenerationRef.current += 1;
+      d1ConversationRef.current = id;
       setConversationId(id);
       followLatest();
       setMessages(messagesFromPayload(loaded.messages));
@@ -345,36 +366,62 @@ export default function LibraryChat({
             if (result.conversationId) {
               rememberSession(userId, result.conversationId);
               setConversationId(result.conversationId);
-              setConversations((current) => {
-                const rest = current.filter((item) => item.id !== result.conversationId);
-                return [{
-                  id: result.conversationId,
-                  title: result.title || question.slice(0, 80),
-                  preview: question.slice(0, 80),
-                  updatedAt: new Date().toISOString(),
-                }, ...rest];
-              });
+              // Synchronous ref sync: the next turn must pass this stream
+              // id back even if it fires before the effect below re-runs.
+              conversationRef.current = result.conversationId;
+              // No optimistic history entry here: the stream id belongs
+              // to the Go/Appwrite store, while the history list is fed
+              // by the conversations API (D1) below. Injecting the stream
+              // id into that list made one logical conversation appear
+              // as two entries (stream id + D1 id) until the refetch.
             }
             // Persist the exchange through the conversations API: the
             // Go backend cannot store D1 sessions (its saveError is a
             // legacy Appwrite-path artifact), so the Worker/D1 path —
             // or the device cache for guests — is the durable copy.
             // The raw saveError is never shown once this lands.
+            // Appends are queued on appendChainRef and read the D1 id at
+            // execution time: the previous fire-and-forget append let a
+            // fast follow-up turn observe a still-null D1 id and create
+            // a second D1 conversation for the same open session.
             const saveError = result.saveError || '';
             const assistantText = result.answer || streamedText;
             const authenticated = Boolean(auth.user?.id || auth.user?.$id);
             const authorId = auth.user?.id || auth.user?.$id || null;
-            void (async () => {
-              const appended = await appendLibraryExchange({
-                authenticated,
-                userText: question,
-                assistantText,
-                citations: result.citations,
-                userId: authorId,
-                conversationId: d1ConversationRef.current,
-              });
-              if (appended.conversationId) d1ConversationRef.current = appended.conversationId;
+            const generation = d1GenerationRef.current;
+            const capturedConversationId = d1ConversationRef.current;
+            const runAppend = async () => {
+              let appended = { conversationId: null, stored: 'none' };
+              try {
+                appended = await appendLibraryExchange({
+                  authenticated,
+                  userText: question,
+                  assistantText,
+                  citations: result.citations,
+                  userId: authorId,
+                  conversationId: generation === d1GenerationRef.current
+                    ? d1ConversationRef.current
+                    : capturedConversationId,
+                }) || appended;
+              } catch {
+                // appendExchange already falls back internally; an
+                // unexpected throw must not break the queue or the UI.
+              }
+              const isCurrentSession = generation === d1GenerationRef.current;
+              if (appended.conversationId && isCurrentSession) {
+                d1ConversationRef.current = appended.conversationId;
+                // Optimistic entry under the D1 id (never the stream
+                // id): mergeSessionEntries dedupes by id, so the
+                // refetch below replaces it with the server row.
+                setConversations((current) => mergeSessionEntries(current, {
+                  id: appended.conversationId,
+                  title: question.slice(0, 80),
+                  preview: question.slice(0, 80),
+                  updatedAt: new Date().toISOString(),
+                }));
+              }
               if (appended.stored === 'server') setHistoryVersion((version) => version + 1);
+              if (!isCurrentSession) return;
               if (!saveError) {
                 setHistoryNote('');
                 return;
@@ -386,7 +433,8 @@ export default function LibraryChat({
               } else {
                 setHistoryNote('La conversation n’a pas pu être enregistrée.');
               }
-            })();
+            };
+            appendChainRef.current = appendChainRef.current.then(runAppend).catch(() => {});
             patch((item) => ({
               ...item,
               text: result.answer || item.text,
@@ -456,6 +504,13 @@ export default function LibraryChat({
     : activeOption
       ? activeOption.label
       : 'Bibliothèque';
+
+  // "Graphe" button on an assistant answer: prime the composer with the
+  // graph request (the user reviews and sends it themselves).
+  const requestGraph = useCallback(() => {
+    setInput(GRAPH_REQUEST_PROMPT);
+    inputRef.current?.focus();
+  }, []);
 
   return (
     <>
@@ -628,7 +683,11 @@ export default function LibraryChat({
                   <p className="library-chat-engine">Lecture des documents…</p>
                 )}
                 {message.text && (
-                  <AnswerText message={message} onCitation={openCitation} />
+                  <AnswerText
+                    message={message}
+                    onCitation={openCitation}
+                    onRequestGraph={message.role === 'assistant' && !message.pending ? requestGraph : undefined}
+                  />
                 )}
                 {message.citations?.length > 0 && (
                   <div className="library-chat-citations" aria-label="Citations du document">
@@ -836,13 +895,14 @@ function DocumentCard({ doc, onOpen }) {
 // chart/svg/html artifacts, plus [Sn] markers rendered as compact
 // citation chips through onCitation. The clickable citation list and
 // the document cards stay rendered by LibraryChat below the answer.
-function AnswerText({ message, onCitation }) {
+function AnswerText({ message, onCitation, onRequestGraph }) {
   const adapted = adaptLibraryMessage(message);
   return (
     <AssistantMessageBody
       message={adapted.text}
       citations={adapted.citations}
       onCitation={onCitation}
+      onRequestGraph={onRequestGraph}
     />
   );
 }

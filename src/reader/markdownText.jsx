@@ -1,7 +1,8 @@
-import { Fragment, useMemo } from 'react';
+import { useMemo } from 'react';
+import { FiActivity } from 'react-icons/fi';
 import CitationLink from '../components/CitationLink';
 import { ArtifactRenderer, FileReference } from './artifacts';
-import { isSafeMarkdownUrl, parseMarkdownBlocks } from './markdownParse';
+import { groupFileParagraphs, isSafeMarkdownUrl, parseMarkdownBlocks } from './markdownParse';
 
 // Citation markers ([S1], [S2], ...) are swapped for a private-use sentinel
 // before Markdown parsing, then swapped back for CitationLink chips while
@@ -22,7 +23,7 @@ function restoreCitationMarkers(value) {
 }
 
 export function MarkdownText({ text, className, onToggleTask }) {
-  const blocks = useMemo(() => parseMarkdownBlocks(text || ''), [text]);
+  const blocks = useMemo(() => groupFileParagraphs(parseMarkdownBlocks(text || '')), [text]);
   return (
     <div className={className ? `md-body ${className}` : 'md-body'}>
       {renderBlocks(blocks, null, onToggleTask)}
@@ -30,7 +31,7 @@ export function MarkdownText({ text, className, onToggleTask }) {
   );
 }
 
-export function AssistantMessageBody({ message, citations, onCitation, onToggleTask }) {
+export function AssistantMessageBody({ message, citations, onCitation, onToggleTask, onRequestGraph }) {
   const rawText = typeof message === 'string'
     ? message
     : message?.text ?? message?.content ?? '';
@@ -43,9 +44,9 @@ export function AssistantMessageBody({ message, citations, onCitation, onToggleT
   const markedText = source.replace(CITATION_MARKER, (marker) => (
     `${SENTINEL_START}${marker.slice(1, -1)}${SENTINEL_END}`
   ));
-  // Memoized on the marked source: during streaming only the growing
-  // message re-parses, sibling messages keep their cached blocks.
-  const blocks = useMemo(() => parseMarkdownBlocks(markedText), [markedText]);
+  // No manual memo here: the marked source is derived per render and the
+  // React compiler already memoizes the parse when it can preserve it.
+  const blocks = groupFileParagraphs(parseMarkdownBlocks(markedText));
 
   // Preserve the previous ReaderAssistant semantics exactly: a marker with
   // a known citationId renders as a compact CitationLink chip in place; an
@@ -60,19 +61,21 @@ export function AssistantMessageBody({ message, citations, onCitation, onToggleT
     return <span key={key} className="reader-unverified-citation">[citation non vérifiée]</span>;
   };
 
+  // No references footer: citations stay visible only as the inline
+  // [Sn] chips in the answer text (and in each surface's own chip list).
   return (
     <div className="md-body">
       {renderBlocks(blocks, citationForId, onToggleTask)}
-      {citationList.length > 0 && (
-        <div className="md-refs">
-          {'Références : '}
-          {citationList.map((citation, index) => (
-            <Fragment key={citation.citationId}>
-              <span className="md-ref-item">{referenceLabel(citation)}</span>
-              {index < citationList.length - 1 ? ' · ' : ''}
-            </Fragment>
-          ))}
-        </div>
+      {typeof onRequestGraph === 'function' && source.trim() && (
+        <button
+          type="button"
+          className="md-graph-button"
+          aria-label="Demander un graphe de cette réponse"
+          onClick={() => onRequestGraph(source)}
+        >
+          <FiActivity aria-hidden="true" />
+          Graphe
+        </button>
       )}
     </div>
   );
@@ -89,27 +92,6 @@ function dedupeCitations(citations) {
   return [...seen.values()];
 }
 
-// Symbolic reference only: "[S1] p. 12". The locator comes from the page,
-// falling back to a short label/title. Citation text/quotes are never used.
-function referenceLabel(citation) {
-  const id = String(citation?.citationId || '');
-  const locator = citationLocator(citation);
-  return locator ? `[${id}] ${locator}` : `[${id}]`;
-}
-
-function citationLocator(citation) {
-  const page = Number(citation?.page);
-  if (Number.isFinite(page) && page > 0) return `p. ${page}`;
-  return shortText(citation?.label) || shortText(citation?.title);
-}
-
-function shortText(value) {
-  const raw = String(value ?? '').trim().replace(/\s+/g, ' ');
-  if (!raw) return '';
-  const chars = Array.from(raw);
-  return chars.length <= 48 ? raw : `${chars.slice(0, 47).join('')}…`;
-}
-
 function renderBlocks(blocks, citationForId, onToggleTask, taskCounter = { value: 0 }) {
   return blocks.map((block, index) => {
     const key = `block-${index}`;
@@ -119,6 +101,14 @@ function renderBlocks(blocks, citationForId, onToggleTask, taskCounter = { value
           <p key={key} className="md-p">
             {renderInlineTokens(block.inline, citationForId, key)}
           </p>
+        );
+      case 'file-group':
+        return (
+          <div key={key} className="md-file-list">
+            {block.items.map((item, itemIndex) => (
+              <FileReference key={`${key}-${itemIndex}`} path={item.path} label={item.label} />
+            ))}
+          </div>
         );
       case 'heading': {
         const Tag = `h${block.level}`;

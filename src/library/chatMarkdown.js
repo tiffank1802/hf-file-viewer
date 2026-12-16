@@ -21,6 +21,31 @@ export function documentsNotReferencedInText(documents, text) {
   });
 }
 
+/**
+ * Merge a conversations list with one optimistic entry, deduping by id.
+ * Server rows win on a duplicate id (fresher title/preview); the
+ * optimistic entry is prepended only when its id is not already listed,
+ * and rows without a usable id are dropped. One logical conversation
+ * therefore never appears twice in the history tab, even while the
+ * post-append refetch is still in flight.
+ */
+export function mergeSessionEntries(serverItems, optimisticEntry) {
+  const seen = new Set();
+  const out = [];
+  for (const item of Array.isArray(serverItems) ? serverItems : []) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || '');
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(item);
+  }
+  const optimisticId = String(optimisticEntry?.id || '');
+  if (optimisticId && !seen.has(optimisticId)) {
+    out.unshift(optimisticEntry);
+  }
+  return out;
+}
+
 export function adaptLibraryMessage(message) {
   if (typeof message === 'string') {
     return { text: message, citations: [] };

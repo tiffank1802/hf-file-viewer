@@ -130,16 +130,31 @@ export default function App() {
   // Markdown file chips (md-file) ask the app to open a document instead of
   // doing a full page load, which lands on the home page inside native
   // WebViews. The event is cancelable: handling it suppresses the href.
+  // File links always open the classic file reader (/read) — even PDFs,
+  // which openReader would route to the infinite canvas. The canvas
+  // route stays for Explorer / PDF preview (openReader itself is
+  // unchanged); only this handler bypasses it.
   useEffect(() => {
     const onOpenDocument = (event) => {
       const path = event.detail?.path;
       if (!path) return;
       event.preventDefault();
-      openRecoItem({ path });
+      const item = normalizeBucketItem({ path, type: 'file' });
+      if (!item.path) return;
+      if (canOpenStructuredReader(item.path)) {
+        readerReturnUrl.current = `${window.location.pathname}${window.location.search}`;
+        const params = new URLSearchParams({ path: item.path });
+        window.history.pushState({ reader: true }, '', `/read?${params}`);
+        readerOpenedHere.current = true;
+        setSelectedFile(null);
+        setReaderFile(item);
+      } else {
+        openFile(item);
+      }
     };
     window.addEventListener('enise-open-document', onOpenDocument);
     return () => window.removeEventListener('enise-open-document', onOpenDocument);
-  }, [openRecoItem]);
+  }, [openFile]);
 
   const closeReader = useCallback(() => {
     setReaderFile(null);

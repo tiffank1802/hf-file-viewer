@@ -606,6 +606,38 @@ function startsBlock(line) {
 
 export const MAX_MARKDOWN_CHARS = 64000;
 
+/**
+ * Groups runs of consecutive paragraphs made only of file tokens into one
+ * {type:'file-group', items:[{path,label}]} block, so a list of documents
+ * renders as a compact list instead of one chip per isolated line.
+ * A single file paragraph is left untouched.
+ */
+export function groupFileParagraphs(blocks) {
+  const out = [];
+  let runItems = [];
+  let runParagraphs = 0;
+  const flush = () => {
+    if (runParagraphs >= 2) out.push({ type: 'file-group', items: runItems });
+    else if (runParagraphs === 1) out.push(runItems[0].block);
+    runItems = [];
+    runParagraphs = 0;
+  };
+  for (const block of Array.isArray(blocks) ? blocks : []) {
+    const inline = block?.type === 'paragraph' ? block.inline : null;
+    const fileOnly = Array.isArray(inline) && inline.length > 0
+      && inline.every((token) => token?.type === 'file');
+    if (!fileOnly) {
+      flush();
+      out.push(block);
+      continue;
+    }
+    runParagraphs += 1;
+    for (const token of inline) runItems.push({ block, path: token.path, label: token.label });
+  }
+  flush();
+  return out;
+}
+
 export function parseMarkdownBlocks(text) {
   // Hard input cap: assistant/annotation texts are far below this in
   // practice; the cap bounds worst-case parse time on hostile input.

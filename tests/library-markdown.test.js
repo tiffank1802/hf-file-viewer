@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { adaptLibraryMessage, documentsNotReferencedInText } from '../src/library/chatMarkdown.js';
+import { adaptLibraryMessage, documentsNotReferencedInText, mergeSessionEntries } from '../src/library/chatMarkdown.js';
 import { parseMarkdownBlocks } from '../src/reader/markdownParse.js';
 
 const text = (value) => ({ type: 'text', value });
@@ -50,6 +50,24 @@ test('adapted library answers parse strong and lists as markdown blocks', () => 
     { type: 'paragraph', inline: [{ type: 'strong', children: [text('gras')] }] },
     { type: 'list', ordered: false, items: [item('un'), item('deux')] },
   ]);
+});
+
+test('mergeSessionEntries keeps one entry per conversation id', () => {
+  const server = [
+    { id: 'conv-1', title: 'Serveur' },
+    { id: 'conv-1', title: 'Doublon serveur' },
+    { id: 'conv-2', title: 'Deux' },
+    { title: 'Sans id' },
+  ];
+  const merged = mergeSessionEntries(server, { id: 'conv-3', title: 'Nouveau' });
+  assert.deepEqual(merged.map((item) => item.id), ['conv-3', 'conv-1', 'conv-2']);
+  assert.equal(merged[1].title, 'Serveur', 'first server row wins on duplicate id');
+
+  // An optimistic entry whose id is already listed never duplicates it.
+  const existing = mergeSessionEntries(server, { id: 'conv-2', title: 'Optimiste' });
+  assert.deepEqual(existing.map((item) => item.id), ['conv-1', 'conv-2']);
+  assert.equal(existing[1].title, 'Deux');
+  assert.deepEqual(mergeSessionEntries(null, null), []);
 });
 
 test('documentsNotReferencedInText drops cards already cited as chips', () => {

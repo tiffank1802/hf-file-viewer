@@ -890,6 +890,10 @@
   .library-chat-bubble .md-body { min-width: 0; }
   .library-chat-bubble .md-pre { max-width: 100%; box-sizing: border-box; }
   .library-chat-bubble .md-artifact { max-width: 100%; box-sizing: border-box; }
+
+  /* Assistant actions */
+  .md-graph-button { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; margin-top: 4px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--green-dark); font-size: .68rem; cursor: pointer; }
+  .md-graph-button:hover { background: var(--accent-surface); color: var(--accent-on-surface); border-color: var(--green); }
 }
 
 @layer responsive {

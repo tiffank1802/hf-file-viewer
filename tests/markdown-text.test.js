@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   applyMarkdownWrap,
+  groupFileParagraphs,
   isSafeMarkdownUrl,
   parseChartSpec,
   parseMarkdownBlocks,
@@ -567,4 +568,17 @@ test('sanitizeSvgMarkup fails closed without DOMParser (node)', () => {
   assert.deepEqual(sanitizeSvgMarkup('<svg><script>alert(1)</script></svg>'), { ok: false });
   assert.deepEqual(sanitizeSvgMarkup(null), { ok: false });
   assert.deepEqual(sanitizeSvgMarkup(''), { ok: false });
+});
+
+test('consecutive file-only paragraphs group into one compact list', () => {
+  const text = 'Documents à ouvrir\n\n[[file:GM/a.pdf]]\n\n[[file:GM/b.docx]]\n\nFin.';
+  const blocks = groupFileParagraphs(parseMarkdownBlocks(text));
+  assert.deepEqual(blocks.map((block) => block.type), ['paragraph', 'file-group', 'paragraph']);
+  assert.deepEqual(blocks[1].items.map((item) => item.path), ['GM/a.pdf', 'GM/b.docx']);
+
+  const single = groupFileParagraphs(parseMarkdownBlocks('Voir [[file:GM/only.pdf]]'));
+  assert.deepEqual(single.map((block) => block.type), ['paragraph']);
+
+  const broken = groupFileParagraphs(parseMarkdownBlocks('[[file:GM/a.pdf]]\n\nentre\n\n[[file:GM/b.pdf]]'));
+  assert.deepEqual(broken.map((block) => block.type), ['paragraph', 'paragraph', 'paragraph']);
 });
