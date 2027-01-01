@@ -145,6 +145,7 @@ func TestChatPDFScopeIsNeverSavedEvenWhenPersistTrue(t *testing.T) {
 }
 
 func TestReaderPersonaDoesNotDependOnDocling(t *testing.T) {
+	server := New(config.Config{})
 	evidence := []reader.Evidence{{CitationID: "S1", Text: "Une preuve."}}
 	ready := &documentStudy{KnowledgeSource: "docling", Retrieval: reader.Retrieval{Evidence: evidence}}
 	fallback := &documentStudy{KnowledgeSource: "source-fallback", Status: "artifact-unavailable"}
@@ -189,6 +190,7 @@ func TestChatPromptsRequireArtifactsAndFileReferences(t *testing.T) {
 }
 
 func TestStudyPersonaAndUserPromptShareTheSamePredicate(t *testing.T) {
+	server := New(config.Config{})
 	evidence := []reader.Evidence{{CitationID: "S1", Text: "Une preuve."}}
 	ready := &documentStudy{KnowledgeSource: "docling", Retrieval: reader.Retrieval{Evidence: evidence}}
 	noEvidence := &documentStudy{KnowledgeSource: "source-fallback", Status: "artifact-unavailable"}

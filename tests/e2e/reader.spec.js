@@ -94,6 +94,30 @@ async function mockReaderAPI(page) {
       ].join('\n');
       return route.fulfill({ status: 200, contentType: 'text/event-stream', body });
     }
+    if (url.pathname === '/api/chat/suggestions' && request.method() === 'POST') {
+      const body = request.postDataJSON();
+      const revision = body.scope?.sourceRevision || '';
+      const artifactId = body.scope?.artifactId || ARTIFACT_ID;
+      return json({
+        ok: true, surface: 'reader', engine: 'test', rejected: 0,
+        sourceRevision: revision, artifactId,
+        suggestions: [
+          {
+            passageId: 'p-' + 'c'.repeat(12), page: 1,
+            text: 'Énergie cinétique', score: 0.42, reason: 'Rappel du titre de la section.',
+            sourceRevision: revision, artifactId,
+            anchor: { kind: 'page', sourceRevision: revision, artifactId, page: 1, blockId: 'b-title' },
+          },
+          {
+            passageId: 'p-' + 'a'.repeat(12), page: 1,
+            text: 'L’énergie cinétique dépend de la masse et du carré de la vitesse.',
+            score: 0.87, reason: 'Ce passage relie la vitesse à l’énergie.',
+            sourceRevision: revision, artifactId,
+            anchor: { kind: 'page', sourceRevision: revision, artifactId, page: 1, blockId: 'b-energy' },
+          },
+        ],
+      });
+    }
     if (url.pathname === '/api/reader/metrics') {
       return route.fulfill({ status: 204, body: '' });
     }
@@ -195,6 +219,25 @@ test('sélection structurée → IA citée → retour au bloc → note persisté
   await expect(page.locator('.reader-annotation-item')).toHaveCount(1);
 });
 
+test('passages proposés : liste triée et activation de l’ancre au clic', async ({ page }) => {
+  await mockReaderAPI(page);
+  await page.goto(`/read?path=${encodeURIComponent(SOURCE_PATH)}`);
+  await page.getByLabel('Question à l’assistant du document').fill('Que dit le cours sur la vitesse ?');
+  await page.getByRole('button', { name: 'Envoyer la question' }).click();
+  await expect(page.getByText('La vitesse intervient au carré')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Proposer des passages' }).click();
+  const panel = page.getByRole('region', { name: 'Passages proposés' });
+  await expect(panel).toBeVisible();
+  await expect(panel.locator('.reader-suggestion')).toHaveCount(2);
+  await expect(panel.locator('.reader-suggestion').first()).toContainText('Ce passage relie la vitesse à l’énergie.');
+  await expect(panel.locator('.reader-suggestion').first()).toContainText(/confiance 87 %/);
+
+  await panel.getByRole('button', { name: 'Lire le passage 1 de la page 1' }).click();
+  await expect(page.locator('#reader-block-b-energy')).toHaveClass(/focused/);
+  await expect(page.getByText('Plan du document')).toBeVisible();
+});
+
 test('les panneaux du lecteur restent accessibles sur mobile', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'mobile-chromium', 'Scénario réservé au viewport mobile.');
   await mockReaderAPI(page);
@@ -209,7 +252,7 @@ test('les panneaux du lecteur restent accessibles sur mobile', async ({ page }, 
 
 async function mockUnifiedPDF(page, { ranges = false, scanned = false, fixture = PDF_FIXTURE, chatEvents } = {}) {
   const state = {
-    revision: `etag-sha256:${'a'.repeat(64)}`, strategy: 'strong-etag', annotations: [], chats: [],
+    revision: `etag-sha256:${'a'.repeat(64)}`, strategy: 'strong-etag', annotations: [], chats: [], suggestions: [],
     doclingCalls: 0, blockCalls: 0, metadataRevision: undefined, ranges: [], failFile: false, structuredReady: false,
     doclingGate: null, annotationGate: null, annotationWrites: 0,
     annotationListGate: null, annotationLists: 0, annotationWarning: '',
@@ -258,6 +301,21 @@ async function mockUnifiedPDF(page, { ranges = false, scanned = false, fixture =
       return route.fulfill({ status: 200, headers: { 'Content-Type': 'application/pdf', 'Cache-Control': 'no-store' }, body: pdfBytes });
     }
     if (url.pathname === '/api/reader/metrics') return route.fulfill({ status: 204, body: '' });
+    if (url.pathname === '/api/chat/suggestions' && request.method() === 'POST') {
+      const body = request.postDataJSON();
+      state.suggestions.push(body);
+      return json({
+        ok: true, surface: 'reader', engine: 'test', rejected: 0,
+        sourceRevision: state.revision, artifactId: '',
+        suggestions: [{
+          passageId: 'p-' + 'b'.repeat(12), page: 1,
+          text: 'La vitesse intervient au carre.',
+          score: 0.75, reason: 'Passage utile sur la vitesse.',
+          sourceRevision: state.revision, artifactId: '',
+          anchor: { kind: 'page', sourceRevision: state.revision, page: 1 },
+        }],
+      });
+    }
     if (url.pathname === '/api/annotations' && request.method() === 'GET') {
       const requestedRevision = url.searchParams.get('sourceRevision');
       state.annotationLists += 1;

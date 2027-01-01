@@ -154,6 +154,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		err = s.allow(w, r, http.MethodGet, s.handleChatStatus)
 	case r.URL.Path == "/api/chat":
 		err = s.allow(w, r, http.MethodPost, s.handleChat)
+	case r.URL.Path == "/api/chat/suggestions":
+		err = s.allow(w, r, http.MethodPost, s.handleChatSuggestions)
 	case r.URL.Path == "/api/reader/pdf-revision":
 		err = s.allow(w, r, http.MethodGet, s.handlePDFRevision)
 	case r.URL.Path == "/api/reader/document":

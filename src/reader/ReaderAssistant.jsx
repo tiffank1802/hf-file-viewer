@@ -24,7 +24,9 @@ import { formatHistoryDate, historyEntriesForAssistant, loadHistoryEntry } from 
 import { AssistantMessageBody } from './markdownText';
 import ReaderHistoryPanel from './ReaderHistoryPanel';
 import { emitReaderMetric } from './readerMetrics';
+import SuggestionPanel from './SuggestionPanel';
 import { newlyStreamedCitations } from './streamCitations';
+import { useSuggestions } from './useSuggestions';
 
 // Document-scope presets (summary tab, whole-block fallback) keep their
 // intent on submit instead of collapsing to the generic 'explain'.
@@ -45,6 +47,7 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
   getPDFContext,
   onCitation,
   onStreamCitation,
+  onSuggestionOpen,
   onClose,
   onShowNotes,
   open = true,
@@ -77,6 +80,7 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
   const [historyEntries, setHistoryEntries] = useState([]);
   const [historyEntriesRefresh, setHistoryEntriesRefresh] = useState(0);
   const [stripLoadingId, setStripLoadingId] = useState(null);
+  const [suggestionFor, setSuggestionFor] = useState(null);
   const logRef = useRef(null);
   const inputRef = useRef(null);
   const abortRef = useRef(null);
@@ -98,6 +102,16 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
   const wasAuthenticatedRef = useRef(undefined);
   const pdfMode = Boolean(document?.pdfMode);
   const ready = !stale && (pdfMode ? Boolean(document?.sourceRevision) : document?.status === 'structured-ready');
+  const {
+    suggestions,
+    loading: suggestionsLoading,
+    error: suggestionsError,
+    load: loadSuggestions,
+    clear: clearSuggestions,
+  } = useSuggestions({
+    sourceRevision: pdfMode ? (document?.sourceRevision || '') : '',
+    artifactId: pdfMode ? '' : (document?.artifactId || ''),
+  });
 
   const anchorForComposer = selection?.anchor || attachedAnchor;
   const composerScope = scopeChoice === 'selection' && !anchorForComposer ? 'document' : scopeChoice || (anchorForComposer ? 'selection' : 'document');
@@ -109,6 +123,8 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
     setFollowing(true);
     setCoverage(null);
     setScope(null);
+    clearSuggestions();
+    setSuggestionFor(null);
     const sentScope = anchor ? selectionLabel(anchor) : requestedPage ? `Page ${requestedPage}` : 'Document';
     setAnnouncement('Recherche des preuves dans le document.');
     idRef.current += 1;
@@ -288,6 +304,7 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
               pending: false,
               thinking: false,
               error: false,
+              suggest: { question: text, anchor, requestedPage, messageId: assistantID },
             }));
             persistCompletedExchange(result.answer || answerText, result.citations || citationTable);
           }
@@ -351,9 +368,34 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
         setBusy(false);
       }
     }
-  }, [authenticated, busy, document, getPDFContext, messages, onStreamCitation, pdfMode, ready, auth.user?.$id, auth.user?.id]);
+  }, [authenticated, busy, clearSuggestions, document, getPDFContext, messages, onStreamCitation, pdfMode, ready, auth.user?.$id, auth.user?.id]);
 
   useImperativeHandle(ref, () => ({ ask }), [ask]);
+
+  // A single explicit action keeps the extra model call optional. The scope is
+  // rebuilt from the same allowlist as the answer, never from chat history.
+  const suggestPassages = useCallback(async (request) => {
+    if (!ready || stale || !document?.sourcePath) return;
+    setSuggestionFor(request.messageId);
+    const pdfContext = pdfMode && !request.anchor
+      ? await getPDFContext?.(request.question, request.requestedPage)
+      : undefined;
+    await loadSuggestions({
+      question: request.question,
+      sourcePath: document.sourcePath,
+      sourceRevision: pdfMode ? document.sourceRevision : undefined,
+      artifactId: pdfMode ? undefined : document.artifactId,
+      page: pdfMode && !request.anchor ? request.requestedPage : undefined,
+      anchor: request.anchor,
+      pdfContext,
+    });
+  }, [document?.sourcePath, document?.sourceRevision, document?.artifactId, getPDFContext, loadSuggestions, pdfMode, ready, stale]);
+
+  useEffect(() => {
+    if (!stale) return;
+    clearSuggestions();
+    setSuggestionFor(null);
+  }, [clearSuggestions, stale]);
 
   const sourcePath = document?.sourcePath || '';
 
@@ -785,6 +827,25 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
               >
                 <FiRefreshCw aria-hidden="true" /> Réessayer
               </button>
+            )}
+            {message.suggest && !message.error && (
+              <button
+                type="button"
+                className="reader-assistant-suggest"
+                disabled={busy || stale || suggestionsLoading}
+                onClick={() => void suggestPassages(message.suggest)}
+              >
+                Proposer des passages
+              </button>
+            )}
+            {suggestionFor === message.id && (
+              <SuggestionPanel
+                suggestions={suggestions}
+                loading={suggestionsLoading}
+                error={suggestionsError}
+                onOpen={onSuggestionOpen}
+                onClose={() => { clearSuggestions(); setSuggestionFor(null); }}
+              />
             )}
           </article>
         ))}

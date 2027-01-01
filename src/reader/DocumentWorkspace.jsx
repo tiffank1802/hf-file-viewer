@@ -487,6 +487,31 @@ export default function DocumentWorkspace({
         });
   }, [pdfMode, pdfRevision, viewMode, mobile, sessionActions, setSelectionError, setAssistantOpen, documentFile.path, authenticated]);
 
+  // A proposal carries no model geometry: its anchor was resolved from the
+  // current revision on the server and validated again by the client contract.
+  const openSuggestion = useCallback((suggestion) => {
+    if (!suggestion || session.staleRevision) return;
+    if (pdfMode && suggestion.sourceRevision && suggestion.sourceRevision !== pdfRevision) {
+      setSelectionError('Cette suggestion appartient à une autre version du PDF.');
+      return;
+    }
+    const targetPage = Math.max(1, Number(suggestion.page) || 1);
+    const suggestionAnchor = suggestion.anchor;
+    sessionActions.setPage(targetPage);
+    if (viewMode === 'structured') {
+      if (suggestionAnchor?.blockId) void structuredRef.current?.scrollToBlock(suggestionAnchor.blockId);
+      else void structuredRef.current?.scrollToPage(targetPage);
+    } else {
+      setPdfTargetPage(targetPage);
+      if (suggestionAnchor?.segments?.length) void pdfRef.current?.scrollToAnchor(targetPage, suggestionAnchor.segments);
+      else pdfRef.current?.scrollToPage(targetPage);
+    }
+    sessionActions.select(suggestionAnchor);
+    setSelectionUi(null);
+    if (mobile) setAssistantOpen(false);
+    emitReaderMetric('suggestion-open', { mode: viewMode, outcome: 'success' });
+  }, [mobile, pdfMode, pdfRevision, session.staleRevision, sessionActions, setAssistantOpen, setPdfTargetPage, setSelectionError, setSelectionUi, viewMode]);
+
   // A citation surfaced during generation is a live preview: it updates the
   // session highlight but never scrolls or changes the explicit page target.
   // A null value is the cleanup signal sent on cancellation or stream error;
@@ -721,6 +746,7 @@ export default function DocumentWorkspace({
           stale={session.staleRevision}
           onCitation={openCitation}
           onStreamCitation={previewCitation}
+          onSuggestionOpen={openSuggestion}
           onClose={() => setAssistantOpen(false)}
         />
       </div>
