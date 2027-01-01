@@ -53,6 +53,12 @@
 			"remote": true
 		}
 	],
+	"r2_buckets": [
+		{
+			"binding": "USER_FILES_BUCKET",
+			"bucket_name": "enise-user-files"
+		}
+	],
 	"d1_databases": [
 		{
 			"binding": "USER_DB",

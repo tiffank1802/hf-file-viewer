@@ -5,7 +5,7 @@ import { handleConversationsRequest } from './conversations.js';
 import { handleFavoritesRequest } from './favorites.js';
 import { handleRecommendationsRequest } from './recommendations.js';
 
-import { handleWebDavRequest } from './webdav.js';
+import { handleDavTokensRequest, handleWebDavRequest } from './webdav.js';
 
 const HF_ORIGIN = 'https://huggingface.co';
 const DEFAULT_BUCKET_ID = 'ktongue/ENISE-SITE';
@@ -336,19 +336,7 @@ async function handleApiRequest(request, url, env, ctx) {
       }
 
       if (url.pathname === '/api/auth/dav-tokens' || url.pathname.startsWith('/api/auth/dav-tokens/')) {
-        const root = url.pathname === '/api/auth/dav-tokens';
-        assertMethod(request, root ? ['GET', 'POST'] : ['DELETE']);
-        return await proxyGoAuth(request, env);
-      }
-
-      if (url.pathname === '/api/auth/verify-dav-token') {
-        assertMethod(request, ['POST']);
-        return await proxyGoAuth(request, env);
-      }
-
-      if (url.pathname === '/api/dav' || url.pathname.startsWith('/api/dav/')) {
-        assertMethod(request, ['GET', 'HEAD', 'PUT', 'DELETE']);
-        return await proxyGoDav(request, env);
+        return await handleDavTokensRequest(request, url, env);
       }
 
       if (url.pathname.startsWith('/api/auth/')) {
@@ -2616,39 +2604,6 @@ async function proxyGoAuth(request, env) {
   }
   applySecurityHeaders(responseHeaders);
   return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
-}
-
-async function proxyGoDav(request, env) {
-  const origin = String(env?.GO_API_ORIGIN || '').trim().replace(/\/+$/, '');
-  if (!/^https?:\/\//i.test(origin)) {
-    return jsonResponse(
-      { configured: false, error: 'Le stockage personnel WebDAV nécessite GO_API_ORIGIN.' },
-      { status: 501, cacheControl: 'no-store' },
-    );
-  }
-  const incoming = new URL(request.url);
-  const target = new URL(incoming.pathname + incoming.search, origin);
-  const headers = new Headers();
-  for (const name of ['Accept', 'Content-Type', 'Cookie', 'Authorization', 'Range']) {
-    const value = request.headers.get(name);
-    if (value) headers.set(name, value);
-  }
-  headers.set('X-Forwarded-Host', incoming.host);
-  headers.set('X-Forwarded-Proto', incoming.protocol.replace(':', ''));
-  const init = { method: request.method, headers };
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    init.body = request.body;
-    init.duplex = 'half';
-  }
-  const upstream = await fetch(target, init);
-  const outHeaders = new Headers(upstream.headers);
-  outHeaders.set('Cache-Control', 'no-store');
-  outHeaders.set('X-Backend', 'go');
-  applySecurityHeaders(outHeaders);
-  return new Response(request.method === 'HEAD' ? null : upstream.body, {
-    status: upstream.status,
-    headers: outHeaders,
-  });
 }
 
 function jsonResponse(value, options = {}) {

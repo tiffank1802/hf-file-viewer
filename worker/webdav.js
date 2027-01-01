@@ -1,18 +1,29 @@
 /**
- * Serveur WebDAV RFC 4918 en mode Overlay (Copy-on-Write) par utilisateur.
+ * Serveur WebDAV RFC 4918 en mode Overlay (Copy-on-Write) 100 % Cloudflare.
  *
- * - Le bucket Hugging Face commun reste 100 % en lecture seule.
- * - Toutes les modifications, créations et suppressions sont isolées dans
- *   Appwrite (table `user_file_overrides` + Storage `user_files`) via GO_API_ORIGIN.
+ * - Le bucket Hugging Face commun (`ktongue/ENISE-SITE`) reste 100 % lecture seule.
+ * - Les tokens (`dav_tokens`) et les métadonnées/tombstones (`user_file_overrides`)
+ *   vivent dans Cloudflare D1 (`env.USER_DB`).
+ * - Les binaires modifiés/créés par utilisateur vivent dans Cloudflare R2
+ *   (`env.USER_FILES_BUCKET`), isolés sous `<user_id>/<storage_key>`.
  * - Zéro stockage permanent sur l'appareil de l'utilisateur.
  */
 
+import { resolveD1SessionUserId } from './auth.js';
+
 const DAV_PREFIX = '/dav';
 const AUTH_CACHE_TTL_MS = 60_000;
+const LAST_USED_THROTTLE_MS = 15 * 60_000;
 const LOCK_TTL_SECONDS = 900;
 const KEEPER_FILE = '.keep';
+const MAX_SINGLE_FILE_BYTES = 100 * 1024 * 1024;
+const DEFAULT_MAX_USER_STORAGE_BYTES = 500 * 1024 * 1024;
+const SESSION_COOKIE_NAME = 'enise_session';
 
 const DAV_ALLOW_METHODS = 'OPTIONS, GET, HEAD, PROPFIND, PUT, DELETE, MKCOL, MOVE, LOCK, UNLOCK';
+
+// Cache mémoire court (par isolate) : clé = SHA-256(email:token), jamais le secret en clair.
+const authCache = new Map();
 
 class OverridesUnavailableError extends Error {
   constructor(message = 'Service des modifications personnelles momentanément indisponible.') {
@@ -51,9 +62,6 @@ function applyOverrideSecurityHeaders(headers, contentType, relPath) {
     headers.set('Content-Disposition', `attachment; filename="${safeName}"`);
   }
 }
-
-// Cache mémoire court (par isolate) : clé = SHA-256(email:token), jamais le secret en clair.
-const authCache = new Map();
 
 function escapeXml(value) {
   return String(value ?? '')
@@ -108,9 +116,20 @@ function baseName(relPath) {
   return idx === -1 ? relPath : relPath.slice(idx + 1);
 }
 
-function goApiOrigin(env) {
-  const origin = String(env?.GO_API_ORIGIN || '').trim().replace(/\/+$/, '');
-  return /^https?:\/\//i.test(origin) ? origin : '';
+function maxUserStorageBytes(env) {
+  const raw = Number(env?.MAX_USER_STORAGE_BYTES);
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_USER_STORAGE_BYTES;
+}
+
+function jsonReply(payload, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
 }
 
 function unauthorizedResponse() {
@@ -146,10 +165,25 @@ function parseBasicAuth(header) {
     const email = decoded.slice(0, sep).trim();
     const token = decoded.slice(sep + 1).trim();
     if (!token) return null;
-    return { email, token, rawHeader: value };
+    return { email, token };
   } catch {
     return null;
   }
+}
+
+function readSessionCookie(request) {
+  const header = String(request.headers.get('Cookie') || '');
+  if (!header) return '';
+  const values = [];
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const name = part.slice(0, idx).trim();
+    if (name === SESSION_COOKIE_NAME) {
+      values.push(part.slice(idx + 1).trim());
+    }
+  }
+  return values.length === 1 ? values[0] : '';
 }
 
 async function sha256Hex(text) {
@@ -160,66 +194,198 @@ async function sha256Hex(text) {
     .join('');
 }
 
-async function authenticateDav(request, env, fetchFn = fetch) {
-  const creds = parseBasicAuth(request.headers.get('Authorization'));
-  if (!creds) return null;
-  const origin = goApiOrigin(env);
-  if (!origin) return null;
+async function sha256BytesHex(bytes) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 32);
+}
 
-  const cacheKey = await sha256Hex(`${creds.email.toLowerCase()}:${creds.token}`);
-  const cached = authCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return { ...cached.user, authHeader: creds.rawHeader };
-  }
-
-  let response;
-  try {
-    response = await fetchFn(`${origin}/api/auth/verify-dav-token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ email: creds.email, token: creds.token }),
-    });
-  } catch {
-    return null;
-  }
-  if (!response.ok) return null;
-
-  const data = await response.json().catch(() => null);
-  if (!data?.ok || !data?.userId) return null;
-
-  const user = { userId: data.userId, email: data.email || creds.email, name: data.name || '' };
-  authCache.set(cacheKey, { user, expiresAt: Date.now() + AUTH_CACHE_TTL_MS });
-  if (authCache.size > 500) {
-    const oldestKey = authCache.keys().next().value;
-    if (oldestKey) authCache.delete(oldestKey);
-  }
-  return { ...user, authHeader: creds.rawHeader };
+function generateTokenSecret() {
+  const buf = new Uint8Array(32);
+  crypto.getRandomValues(buf);
+  return Array.from(buf)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 export function clearDavAuthCache() {
   authCache.clear();
 }
 
-async function fetchUserOverrides(env, authHeader, fetchFn = fetch) {
-  const origin = goApiOrigin(env);
-  if (!origin) throw new OverridesUnavailableError('GO_API_ORIGIN non configuré.');
-  let response;
+/**
+ * Gère GET / POST / DELETE /api/auth/dav-tokens* directement sur Cloudflare D1.
+ */
+export async function handleDavTokensRequest(request, url, env) {
+  const db = env?.USER_DB;
+  if (!db) {
+    return jsonReply({ ok: true, enabled: false, items: [] }, 200);
+  }
+
+  const secret = readSessionCookie(request);
+  if (!secret) {
+    return jsonReply({ error: 'Connecte-toi pour gérer tes accès explorateur.' }, 401);
+  }
+  const userId = await resolveD1SessionUserId(db, secret);
+  if (!userId) {
+    return jsonReply({ error: 'Session expirée. Reconnecte-toi.' }, 401);
+  }
+
+  const method = request.method.toUpperCase();
+  if (url.pathname === '/api/auth/dav-tokens') {
+    if (method === 'GET') {
+      try {
+        const res = await db
+          .prepare('SELECT id, label, created_at, last_used_at FROM dav_tokens WHERE user_id = ? ORDER BY created_at DESC LIMIT 100')
+          .bind(userId)
+          .all();
+        const items = (res?.results || []).map((row) => ({
+          id: row.id,
+          label: row.label,
+          createdAt: row.created_at,
+          lastUsedAt: row.last_used_at || '',
+        }));
+        return jsonReply({ ok: true, enabled: true, items }, 200);
+      } catch {
+        return jsonReply({ error: 'Impossible de charger vos accès.' }, 503);
+      }
+    }
+
+    if (method === 'POST') {
+      let label = 'Explorateur de fichiers';
+      try {
+        const body = await request.json();
+        const raw = String(body?.label || '').trim();
+        if (raw) label = raw.slice(0, 80);
+      } catch {
+        // Corps vide accepté
+      }
+      const id = crypto.randomUUID();
+      const plainToken = generateTokenSecret();
+      const tokenHash = await sha256Hex(plainToken);
+      const createdAt = new Date().toISOString();
+      try {
+        await db
+          .prepare('INSERT INTO dav_tokens (id, user_id, token_hash, label, created_at) VALUES (?, ?, ?, ?, ?)')
+          .bind(id, userId, tokenHash, label, createdAt)
+          .run();
+        const userRow = await db
+          .prepare('SELECT email FROM users WHERE id = ? LIMIT 1')
+          .bind(userId)
+          .first();
+        return jsonReply(
+          {
+            ok: true,
+            item: { id, label, createdAt, lastUsedAt: '' },
+            token: plainToken,
+            email: userRow?.email || '',
+          },
+          201,
+        );
+      } catch {
+        return jsonReply({ error: 'Création du token impossible.' }, 503);
+      }
+    }
+
+    return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } });
+  }
+
+  if (url.pathname.startsWith('/api/auth/dav-tokens/')) {
+    if (method !== 'DELETE') {
+      return new Response(null, { status: 405, headers: { Allow: 'DELETE' } });
+    }
+    const id = decodeURIComponent(url.pathname.slice('/api/auth/dav-tokens/'.length)).replace(/\/+$/, '');
+    if (!id || id.includes('/')) {
+      return jsonReply({ error: 'Identifiant de token invalide.' }, 400);
+    }
+    try {
+      await db.prepare('DELETE FROM dav_tokens WHERE id = ? AND user_id = ?').bind(id, userId).run();
+      clearDavAuthCache();
+      return jsonReply({ ok: true }, 200);
+    } catch {
+      return jsonReply({ error: 'Révocation impossible.' }, 503);
+    }
+  }
+
+  return jsonReply({ error: 'Route API introuvable.' }, 404);
+}
+
+async function authenticateDav(request, env) {
+  const creds = parseBasicAuth(request.headers.get('Authorization'));
+  if (!creds) return null;
+  const db = env?.USER_DB;
+  if (!db) return null;
+
+  const cacheKey = await sha256Hex(`${creds.email.toLowerCase()}:${creds.token}`);
+  const cached = authCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.user;
+  }
+
+  const tokenHash = await sha256Hex(creds.token);
+  let row;
   try {
-    response = await fetchFn(`${origin}/api/dav/overrides`, {
-      method: 'GET',
-      headers: { Authorization: authHeader, Accept: 'application/json' },
-    });
+    row = await db
+      .prepare(
+        'SELECT t.id, t.user_id, t.last_used_at, u.email, u.name FROM dav_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ? LIMIT 1',
+      )
+      .bind(tokenHash)
+      .first();
+  } catch {
+    return null;
+  }
+  if (!row?.user_id) return null;
+  if (creds.email && String(row.email || '').toLowerCase() !== creds.email.toLowerCase()) {
+    return null;
+  }
+
+  const now = Date.now();
+  const lastMs = row.last_used_at ? Date.parse(row.last_used_at) : 0;
+  if (!lastMs || Number.isNaN(lastMs) || now - lastMs >= LAST_USED_THROTTLE_MS) {
+    try {
+      await db
+        .prepare('UPDATE dav_tokens SET last_used_at = ? WHERE id = ?')
+        .bind(new Date(now).toISOString(), row.id)
+        .run();
+    } catch {
+      // Best-effort
+    }
+  }
+
+  const user = { userId: row.user_id, email: row.email || creds.email, name: row.name || '' };
+  authCache.set(cacheKey, { user, expiresAt: now + AUTH_CACHE_TTL_MS });
+  if (authCache.size > 500) {
+    const oldestKey = authCache.keys().next().value;
+    if (oldestKey) authCache.delete(oldestKey);
+  }
+  return user;
+}
+
+async function fetchUserOverrides(env, userId) {
+  const db = env?.USER_DB;
+  if (!db) throw new OverridesUnavailableError('Base D1 non configurée.');
+  try {
+    const res = await db
+      .prepare(
+        'SELECT id, path_key, file_path, action, storage_key, content_type, size, etag, updated_at FROM user_file_overrides WHERE user_id = ?',
+      )
+      .bind(userId)
+      .all();
+    return (res?.results || []).map((row) => ({
+      id: row.id,
+      pathKey: row.path_key,
+      path: row.file_path,
+      action: row.action,
+      storageKey: row.storage_key,
+      contentType: row.content_type,
+      size: Number(row.size || 0),
+      etag: row.etag || '',
+      updatedAt: row.updated_at || '',
+    }));
   } catch {
     throw new OverridesUnavailableError();
   }
-  if (!response.ok) {
-    throw new OverridesUnavailableError(`Erreur overrides HTTP ${response.status}.`);
-  }
-  const data = await response.json().catch(() => null);
-  if (!data || !Array.isArray(data.items)) {
-    throw new OverridesUnavailableError('Réponse overrides invalide.');
-  }
-  return data.items;
 }
 
 function buildOverrideMap(overrides) {
@@ -257,11 +423,9 @@ function buildPropfindEntry({ path, isCollection, size = 0, etag = '', contentTy
 </d:response>`;
 }
 
-/**
- * Fusionne les éléments directs d'un dossier HF avec les overrides personnels.
- */
 export function mergeOverlayDirectory(hfItems, overrideMap, dirPath) {
   const cleanDir = normalizeDavPath(dirPath);
+  if (cleanDir === null) return [];
   const prefix = cleanDir ? `${cleanDir}/` : '';
   const entries = new Map();
 
@@ -322,6 +486,7 @@ export function mergeOverlayDirectory(hfItems, overrideMap, dirPath) {
 
 function hasVirtualChildren(overrideMap, dirPath) {
   const cleanDir = normalizeDavPath(dirPath);
+  if (cleanDir === null) return false;
   const prefix = cleanDir ? `${cleanDir}/` : '';
   for (const [ovrPath, ovr] of overrideMap.entries()) {
     if (ovr.action === 'deleted') continue;
@@ -330,8 +495,31 @@ function hasVirtualChildren(overrideMap, dirPath) {
   return false;
 }
 
+function parseByteRange(rangeHeader, totalSize) {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(String(rangeHeader || '').trim());
+  if (!match || totalSize <= 0) return null;
+  const startRaw = match[1];
+  const endRaw = match[2];
+  if (startRaw === '' && endRaw === '') return null;
+  let start;
+  let end;
+  if (startRaw === '') {
+    const suffix = Number(endRaw);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    start = Math.max(0, totalSize - suffix);
+    end = totalSize - 1;
+  } else {
+    start = Number(startRaw);
+    end = endRaw === '' ? totalSize - 1 : Math.min(Number(endRaw), totalSize - 1);
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= totalSize) {
+    return null;
+  }
+  return { offset: start, length: end - start + 1, end };
+}
+
 async function handlePropfind(relPath, depthHeader, env, user, deps) {
-  const overrides = await fetchUserOverrides(env, user.authHeader, deps.fetchFn);
+  const overrides = await fetchUserOverrides(env, user.userId);
   const overrideMap = buildOverrideMap(overrides);
   const directOverride = relPath ? overrideMap.get(relPath) : null;
 
@@ -402,9 +590,9 @@ async function handlePropfind(relPath, depthHeader, env, user, deps) {
 
 async function handleGetOrHead(request, relPath, env, user, deps) {
   if (!relPath) {
-    return new Response(null, { status: request.method === 'HEAD' ? 200 : 200 });
+    return new Response(null, { status: 200 });
   }
-  const overrides = await fetchUserOverrides(env, user.authHeader, deps.fetchFn);
+  const overrides = await fetchUserOverrides(env, user.userId);
   const overrideMap = buildOverrideMap(overrides);
   const override = overrideMap.get(relPath);
 
@@ -413,19 +601,42 @@ async function handleGetOrHead(request, relPath, env, user, deps) {
   }
 
   if (override && override.action !== 'deleted') {
-    const origin = goApiOrigin(env);
-    const target = `${origin}/api/dav/override/content?path=${encodeURIComponent(relPath)}`;
-    const headers = new Headers({ Authorization: user.authHeader });
-    const range = request.headers.get('Range');
-    if (range) headers.set('Range', range);
-    const res = await deps.fetchFn(target, { method: request.method, headers });
-    const outHeaders = new Headers(res.headers);
-    outHeaders.set('Cache-Control', 'no-store');
-    applyOverrideSecurityHeaders(outHeaders, outHeaders.get('Content-Type') || override.contentType, relPath);
-    return new Response(request.method === 'HEAD' ? null : res.body, {
-      status: res.status,
-      headers: outHeaders,
-    });
+    const bucket = env?.USER_FILES_BUCKET;
+    if (!bucket) return new Response('Stockage R2 non configuré', { status: 503 });
+
+    const headers = new Headers();
+    headers.set('Content-Type', override.contentType || 'application/octet-stream');
+    headers.set('Accept-Ranges', 'bytes');
+    headers.set('Cache-Control', 'no-store');
+    if (override.etag) headers.set('ETag', `"${override.etag}"`);
+    applyOverrideSecurityHeaders(headers, override.contentType, relPath);
+
+    if (request.method === 'HEAD') {
+      headers.set('Content-Length', String(Number(override.size || 0)));
+      return new Response(null, { status: 200, headers });
+    }
+
+    const rangeHeader = request.headers.get('Range');
+    const parsedRange = rangeHeader ? parseByteRange(rangeHeader, Number(override.size || 0)) : null;
+    if (rangeHeader && !parsedRange) {
+      headers.set('Content-Range', `bytes */${Number(override.size || 0)}`);
+      return new Response(null, { status: 416, headers });
+    }
+
+    const obj = parsedRange
+      ? await bucket.get(override.storageKey, { range: { offset: parsedRange.offset, length: parsedRange.length } })
+      : await bucket.get(override.storageKey);
+    if (!obj) {
+      return new Response('Fichier introuvable dans le stockage personnel', { status: 404 });
+    }
+
+    if (parsedRange) {
+      headers.set('Content-Length', String(parsedRange.length));
+      headers.set('Content-Range', `bytes ${parsedRange.offset}-${parsedRange.end}/${Number(override.size || 0)}`);
+      return new Response(obj.body, { status: 206, headers });
+    }
+    headers.set('Content-Length', String(Number(obj.size ?? override.size ?? 0)));
+    return new Response(obj.body, { status: 200, headers });
   }
 
   return await deps.getFile(request, relPath, env);
@@ -436,55 +647,97 @@ async function hfEntryExists(relPath, env, deps) {
   return parentItems.some((item) => normalizeDavPath(item?.path) === relPath);
 }
 
+async function saveOverrideBytes({ relPath, bytes, contentType, action, env, user }) {
+  const db = env?.USER_DB;
+  const bucket = env?.USER_FILES_BUCKET;
+  if (!db || !bucket) return new Response('Stockage personnel non configuré', { status: 503 });
+
+  if (bytes.byteLength > MAX_SINGLE_FILE_BYTES) {
+    return new Response('Le fichier dépasse la taille maximale autorisée (100 Mio).', { status: 413 });
+  }
+
+  const overrides = await fetchUserOverrides(env, user.userId);
+  const existing = overrides.find((item) => normalizeDavPath(item.path) === relPath);
+  const used = overrides.reduce((sum, item) => {
+    if (item.action === 'deleted' || normalizeDavPath(item.path) === relPath) return sum;
+    return sum + Number(item.size || 0);
+  }, 0);
+  if (used + bytes.byteLength > maxUserStorageBytes(env)) {
+    return new Response('Quota de stockage personnel dépassé.', { status: 507 });
+  }
+
+  const pathKey = (await sha256Hex(relPath)).slice(0, 32);
+  const etag = await sha256BytesHex(bytes);
+  const storageKey = `${user.userId}/${crypto.randomUUID()}`;
+
+  await bucket.put(storageKey, bytes, { httpMetadata: { contentType } });
+  const nowIso = new Date().toISOString();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO user_file_overrides (id, user_id, path_key, file_path, action, storage_key, content_type, size, etag, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, path_key) DO UPDATE SET
+           file_path = excluded.file_path,
+           action = excluded.action,
+           storage_key = excluded.storage_key,
+           content_type = excluded.content_type,
+           size = excluded.size,
+           etag = excluded.etag,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(
+        existing?.id || crypto.randomUUID(),
+        user.userId,
+        pathKey,
+        relPath,
+        action,
+        storageKey,
+        contentType,
+        bytes.byteLength,
+        etag,
+        nowIso,
+      )
+      .run();
+  } catch (error) {
+    await bucket.delete(storageKey).catch(() => {});
+    throw error;
+  }
+
+  if (existing?.storageKey && existing.storageKey !== storageKey) {
+    await bucket.delete(existing.storageKey).catch(() => {});
+  }
+  return new Response(null, { status: existing ? 204 : 201 });
+}
+
 async function handlePut(request, relPath, env, user, deps) {
   if (!relPath) return new Response('Chemin invalide', { status: 400 });
   if (!(await checkLockAuthorized(env, user, relPath, request.headers.get('If')))) {
     return new Response('Ressource verrouillée', { status: 423 });
   }
-  const origin = goApiOrigin(env);
-  if (!origin) return new Response('Stockage personnel non configuré', { status: 503 });
+  const declaredLen = Number(request.headers.get('Content-Length') || 0);
+  if (declaredLen > MAX_SINGLE_FILE_BYTES) {
+    return new Response('Le fichier dépasse la taille maximale autorisée (100 Mio).', { status: 413 });
+  }
 
+  const buffer = await request.arrayBuffer();
   const existsInHf = await hfEntryExists(relPath, env, deps);
   const action = existsInHf ? 'override' : 'created';
-  const target = `${origin}/api/dav/override?path=${encodeURIComponent(relPath)}&action=${action}`;
   const contentType = request.headers.get('Content-Type') || 'application/octet-stream';
-
-  const init = {
-    method: 'PUT',
-    headers: {
-      Authorization: user.authHeader,
-      'Content-Type': contentType,
-    },
-    body: request.body,
-    duplex: 'half',
-  };
-  const upstream = await deps.fetchFn(target, init);
-  if (!upstream.ok) {
-    const msg = await upstream.text().catch(() => 'Erreur de sauvegarde.');
-    return new Response(msg, { status: upstream.status, headers: { 'Cache-Control': 'no-store' } });
-  }
-  return new Response(null, { status: upstream.status === 200 ? 204 : 201 });
+  return await saveOverrideBytes({ relPath, bytes: new Uint8Array(buffer), contentType, action, env, user });
 }
 
-async function handleMkcol(relPath, env, user, deps) {
+async function handleMkcol(relPath, env, user) {
   if (!relPath) return new Response('Chemin invalide', { status: 400 });
-  const origin = goApiOrigin(env);
-  if (!origin) return new Response('Stockage personnel non configuré', { status: 503 });
-
-  const markerPath = `${relPath}/${KEEPER_FILE}`;
-  const target = `${origin}/api/dav/override?path=${encodeURIComponent(markerPath)}&action=created`;
-  const upstream = await deps.fetchFn(target, {
-    method: 'PUT',
-    headers: {
-      Authorization: user.authHeader,
-      'Content-Type': 'application/octet-stream',
-    },
-    body: new Uint8Array(0),
+  const res = await saveOverrideBytes({
+    relPath: `${relPath}/${KEEPER_FILE}`,
+    bytes: new Uint8Array(0),
+    contentType: 'application/octet-stream',
+    action: 'created',
+    env,
+    user,
   });
-  if (!upstream.ok) {
-    return new Response('Impossible de créer le dossier', { status: upstream.status });
-  }
-  return new Response(null, { status: 201 });
+  return res.ok ? new Response(null, { status: 201 }) : res;
 }
 
 async function handleDelete(request, relPath, env, user, deps) {
@@ -492,18 +745,37 @@ async function handleDelete(request, relPath, env, user, deps) {
   if (!(await checkLockAuthorized(env, user, relPath, request.headers.get('If')))) {
     return new Response('Ressource verrouillée', { status: 423 });
   }
-  const origin = goApiOrigin(env);
-  if (!origin) return new Response('Stockage personnel non configuré', { status: 503 });
+  const db = env?.USER_DB;
+  const bucket = env?.USER_FILES_BUCKET;
+  if (!db) return new Response('Base D1 non configurée', { status: 503 });
 
+  const overrides = await fetchUserOverrides(env, user.userId);
+  const existing = overrides.find((item) => normalizeDavPath(item.path) === relPath);
   const existsInHf = await hfEntryExists(relPath, env, deps);
-  const target = `${origin}/api/dav/override?path=${encodeURIComponent(relPath)}${existsInHf ? '&tombstone=1' : ''}`;
-  const upstream = await deps.fetchFn(target, {
-    method: 'DELETE',
-    headers: { Authorization: user.authHeader },
-  });
-  if (!upstream.ok) {
-    return new Response('Suppression refusée', { status: upstream.status });
+
+  if (existing?.storageKey && bucket) {
+    await bucket.delete(existing.storageKey).catch(() => {});
   }
+
+  const pathKey = (await sha256Hex(relPath)).slice(0, 32);
+  if (existsInHf) {
+    await db
+      .prepare(
+        `INSERT INTO user_file_overrides (id, user_id, path_key, file_path, action, storage_key, content_type, size, etag, updated_at)
+         VALUES (?, ?, ?, ?, 'deleted', '', 'application/octet-stream', 0, '', ?)
+         ON CONFLICT(user_id, path_key) DO UPDATE SET
+           action = 'deleted',
+           storage_key = '',
+           size = 0,
+           etag = '',
+           updated_at = excluded.updated_at`,
+      )
+      .bind(existing?.id || crypto.randomUUID(), user.userId, pathKey, relPath, new Date().toISOString())
+      .run();
+  } else if (existing) {
+    await db.prepare('DELETE FROM user_file_overrides WHERE id = ? AND user_id = ?').bind(existing.id, user.userId).run();
+  }
+
   return new Response(null, { status: 204 });
 }
 
@@ -538,23 +810,16 @@ async function handleMove(request, relPath, env, user, deps) {
   );
   if (!sourceRes.ok) return new Response('Source introuvable', { status: 404 });
 
-  const putHeaders = {
-    Authorization: user.authHeader,
-    'Content-Type': sourceRes.headers.get('Content-Type') || 'application/octet-stream',
-  };
-  if (ifHeader) putHeaders.If = ifHeader;
-  const putRes = await handlePut(
-    new Request(request.url, {
-      method: 'PUT',
-      headers: putHeaders,
-      body: sourceRes.body,
-      duplex: 'half',
-    }),
-    destPath,
+  const bytes = new Uint8Array(await sourceRes.arrayBuffer());
+  const existsInHf = await hfEntryExists(destPath, env, deps);
+  const putRes = await saveOverrideBytes({
+    relPath: destPath,
+    bytes,
+    contentType: sourceRes.headers.get('Content-Type') || 'application/octet-stream',
+    action: existsInHf ? 'override' : 'created',
     env,
     user,
-    deps,
-  );
+  });
   if (!putRes.ok) return putRes;
 
   await handleDelete(request, relPath, env, user, deps);
@@ -638,7 +903,6 @@ async function handleUnlock(request, relPath, env, user) {
 
 export async function handleWebDavRequest(request, url, env, deps = {}) {
   const resolvedDeps = {
-    fetchFn: deps.fetchFn || fetch,
     getTree: deps.getTree || (async () => []),
     getFile: deps.getFile || (async () => new Response('Introuvable', { status: 404 })),
   };
@@ -647,7 +911,7 @@ export async function handleWebDavRequest(request, url, env, deps = {}) {
     return davOptionsResponse();
   }
 
-  const user = await authenticateDav(request, env, resolvedDeps.fetchFn);
+  const user = await authenticateDav(request, env);
   if (!user) {
     return unauthorizedResponse();
   }
@@ -667,7 +931,7 @@ export async function handleWebDavRequest(request, url, env, deps = {}) {
       case 'PUT':
         return await handlePut(request, relPath, env, user, resolvedDeps);
       case 'MKCOL':
-        return await handleMkcol(relPath, env, user, resolvedDeps);
+        return await handleMkcol(relPath, env, user);
       case 'DELETE':
         return await handleDelete(request, relPath, env, user, resolvedDeps);
       case 'MOVE':
