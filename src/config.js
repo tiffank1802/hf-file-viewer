@@ -1,5 +1,7 @@
 export const BUCKET_ID = 'ktongue/ENISE-SITE';
 export const BUCKET_URL = `https://huggingface.co/buckets/${BUCKET_ID}`;
+export const PRESENTATION_SITE_URL = 'https://sites.google.com/view/enise-cmr/accueil';
+export const ABOUT_SITE_URL = 'https://sites.google.com/view/enise-cmr/%C3%A0-propos';
 
 /**
  * Viewer Office embarqué de Microsoft (Office Web Apps Viewer).

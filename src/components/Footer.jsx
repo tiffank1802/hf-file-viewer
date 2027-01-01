@@ -1,5 +1,5 @@
 import { FiArrowUp, FiDownload, FiExternalLink, FiHeart } from 'react-icons/fi';
-import { BUCKET_URL } from '../config';
+import { ABOUT_SITE_URL, BUCKET_URL, PRESENTATION_SITE_URL } from '../config';
 
 export default function Footer({ onOpenDownload }) {
   return (
@@ -7,7 +7,7 @@ export default function Footer({ onOpenDownload }) {
       <div className="footer-top">
         <div className="footer-brand-block">
           <img src="/assets/centrale-lyon-enise.webp" alt="Centrale Lyon ENISE" />
-          <p>Une bibliothèque collaborative pensée pour retrouver l’essentiel, réviser plus sereinement et faire circuler le savoir.</p>
+          <p>Tes cours, TD, annales et ressources au même endroit. Compte optionnel pour synchroniser tes favoris et annotations.</p>
         </div>
         <div className="footer-partnership">
           <span>Un pont académique</span>
@@ -25,9 +25,11 @@ export default function Footer({ onOpenDownload }) {
               Application Win · Mac · Mobile <FiDownload aria-hidden="true" />
             </button>
           )}
-          <a href={BUCKET_URL} target="_blank" rel="noreferrer">Source des documents <FiExternalLink aria-hidden="true" /></a>
-          <a href="https://www.ec-lyon.fr/" target="_blank" rel="noreferrer">Centrale Lyon <FiExternalLink aria-hidden="true" /></a>
-          <a href="https://polytechnique.cm/" target="_blank" rel="noreferrer">ENSPY <FiExternalLink aria-hidden="true" /></a>
+          <a href={PRESENTATION_SITE_URL} target="_blank" rel="noopener noreferrer">Présentation <FiExternalLink aria-hidden="true" /></a>
+          <a href={ABOUT_SITE_URL} target="_blank" rel="noopener noreferrer">À propos <FiExternalLink aria-hidden="true" /></a>
+          <a href={BUCKET_URL} target="_blank" rel="noopener noreferrer">Source des documents <FiExternalLink aria-hidden="true" /></a>
+          <a href="https://www.ec-lyon.fr/" target="_blank" rel="noopener noreferrer">Centrale Lyon <FiExternalLink aria-hidden="true" /></a>
+          <a href="https://polytechnique.cm/" target="_blank" rel="noopener noreferrer">ENSPY <FiExternalLink aria-hidden="true" /></a>
         </div>
       </div>
       <div className="footer-bottom">

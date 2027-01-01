@@ -1,4 +1,4 @@
-Ouvrir ENISE Docs → https://enise-docs.tiffank1802.workers.dev/
+Ouvrir ENISE Docs → https://enise-docs.tiffank1802.workers.dev/ · Présentation → https://sites.google.com/view/enise-cmr/accueil
 
 # ENISE Docs
 
