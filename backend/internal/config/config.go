@@ -117,10 +117,15 @@ type Config struct {
 	AppwriteFavoritesTable      string
 	AppwriteConversationsTable  string
 	AppwriteMessagesTable       string
-	AppwriteAnnotationsTable    string
-	AppwritePDFAnnotationsTable string
-	AppwriteFlavor              string
-	AppwritePublicOrigin        string
+	AppwriteAnnotationsTable       string
+	AppwritePDFAnnotationsTable    string
+	AppwriteDavTokensTable         string
+	AppwriteUserFileOverridesTable string
+	AppwriteUserFilesBucket        string
+	AppwriteAPIKey                 string
+	AppwriteFlavor                 string
+	AppwritePublicOrigin           string
+	MaxUserStorageBytes            int64
 }
 
 func Load(root string) Config {
@@ -213,7 +218,12 @@ func Load(root string) Config {
 	cfg.AppwriteMessagesTable = firstNonEmpty(get("APPWRITE_MESSAGES_TABLE_ID"), "messages")
 	cfg.AppwriteAnnotationsTable = firstNonEmpty(get("APPWRITE_ANNOTATIONS_TABLE_ID"), "annotations")
 	cfg.AppwritePDFAnnotationsTable = firstNonEmpty(get("APPWRITE_PDF_ANNOTATIONS_TABLE_ID"), "pdf_annotations_v2")
+	cfg.AppwriteDavTokensTable = firstNonEmpty(get("APPWRITE_DAV_TOKENS_TABLE_ID"), "dav_tokens")
+	cfg.AppwriteUserFileOverridesTable = firstNonEmpty(get("APPWRITE_USER_FILE_OVERRIDES_TABLE_ID"), "user_file_overrides")
+	cfg.AppwriteUserFilesBucket = firstNonEmpty(get("APPWRITE_USER_FILES_BUCKET_ID"), "user_files")
+	cfg.AppwriteAPIKey = unsetPlaceholder(get("APPWRITE_API_KEY"))
 	cfg.AppwritePublicOrigin = strings.TrimSpace(get("APPWRITE_PUBLIC_ORIGIN"))
+	cfg.MaxUserStorageBytes = int64(catalog.PositiveInt(get("MAX_USER_STORAGE_BYTES"), 500*1024*1024))
 	cfg.AppwriteFlavor = "tablesdb"
 	if strings.EqualFold(firstNonEmpty(get("APPWRITE_FLAVOR"), get("VITE_APPWRITE_FLAVOR")), "databases") {
 		cfg.AppwriteFlavor = "databases"

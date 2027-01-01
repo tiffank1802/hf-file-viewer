@@ -65,10 +65,14 @@ type Client struct {
 	FavoritesTable      string
 	ConversationsTable  string
 	MessagesTable       string
-	AnnotationsTable    string
-	PDFAnnotationsTable string
-	Flavor              string
-	HTTP                *http.Client
+	AnnotationsTable       string
+	PDFAnnotationsTable    string
+	DavTokensTable         string
+	UserFileOverridesTable string
+	UserFilesBucket        string
+	APIKey                 string
+	Flavor                 string
+	HTTP                   *http.Client
 }
 
 func (c *Client) httpClient() *http.Client {

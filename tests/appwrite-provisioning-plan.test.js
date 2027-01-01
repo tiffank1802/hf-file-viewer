@@ -306,6 +306,8 @@ test('le modèle respecte les règles que le serveur applique', () => {
       'annotations.sourcePath',
       'annotations.userId',
       'conversations.userId',
+      'dav_tokens.tokenHash',
+      'dav_tokens.userId',
       'favorites.filePath',
       'favorites.pathKey',
       'favorites.userId',
@@ -318,6 +320,9 @@ test('le modèle respecte les règles que le serveur applique', () => {
       'pdf_annotations_v2.sourceRevision',
       'pdf_annotations_v2.userId',
       'profiles.userId',
+      'user_file_overrides.filePath',
+      'user_file_overrides.pathKey',
+      'user_file_overrides.userId',
     ],
   );
   for (const { table, column } of enumColumns(TABLES)) {

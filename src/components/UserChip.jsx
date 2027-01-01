@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { FiChevronDown, FiHeart, FiLogOut, FiMonitor, FiMoon, FiSun, FiUser } from 'react-icons/fi';
+import { FiChevronDown, FiHardDrive, FiHeart, FiLogOut, FiMonitor, FiMoon, FiSun, FiUser } from 'react-icons/fi';
 import { useAuth } from '../hooks/useAuth.js';
 import { applyTheme, getStoredThemePreference } from '../theme.js';
+import ExplorerConnectModal from './ExplorerConnectModal.jsx';
 
 const THEME_OPTIONS = [
   { value: 'light', label: 'Clair', Icon: FiSun },
@@ -19,6 +20,7 @@ function initialsOf(user) {
 export default function UserChip({ favoriteCount = 0, onOpenAuth, onOpenFavorites }) {
   const auth = useAuth();
   const [open, setOpen] = useState(false);
+  const [explorerOpen, setExplorerOpen] = useState(false);
   const [themePreference, setThemePreference] = useState(() => getStoredThemePreference() ?? 'system');
   const rootRef = useRef(null);
 
@@ -79,6 +81,9 @@ export default function UserChip({ favoriteCount = 0, onOpenAuth, onOpenFavorite
           <button type="button" role="menuitem" onClick={() => { setOpen(false); onOpenFavorites?.(); }}>
             <FiHeart aria-hidden="true" /> Mes favoris{favoriteCount ? ` (${favoriteCount})` : ''}
           </button>
+          <button type="button" role="menuitem" onClick={() => { setOpen(false); setExplorerOpen(true); }}>
+            <FiHardDrive aria-hidden="true" /> Explorateur de fichiers
+          </button>
           <div className="user-menu-theme">
             <div className="theme-segmented" role="group" aria-label="Thème">
               {THEME_OPTIONS.map(({ value, label, Icon }) => (
@@ -99,6 +104,11 @@ export default function UserChip({ favoriteCount = 0, onOpenAuth, onOpenFavorite
           </button>
         </div>
       )}
+      <ExplorerConnectModal
+        open={explorerOpen}
+        userEmail={auth.user?.email || ''}
+        onClose={() => setExplorerOpen(false)}
+      />
     </div>
   );
 }

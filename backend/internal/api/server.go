@@ -174,6 +174,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		err = s.handleChatHistory(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/auth/"):
 		err = s.handleAuth(w, r)
+	case r.URL.Path == "/api/dav" || strings.HasPrefix(r.URL.Path, "/api/dav/"):
+		err = s.handleDav(w, r)
 	case r.URL.Path == "/api/favorites" || strings.HasPrefix(r.URL.Path, "/api/favorites/"):
 		err = s.handleFavorites(w, r)
 	case r.URL.Path == "/api/tree":

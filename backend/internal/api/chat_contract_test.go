@@ -149,7 +149,6 @@ func TestReaderPersonaDoesNotDependOnDocling(t *testing.T) {
 	evidence := []reader.Evidence{{CitationID: "S1", Text: "Une preuve."}}
 	ready := &documentStudy{KnowledgeSource: "docling", Retrieval: reader.Retrieval{Evidence: evidence}}
 	fallback := &documentStudy{KnowledgeSource: "source-fallback", Status: "artifact-unavailable"}
-	server := New(config.Config{})
 	for _, surface := range []string{chatSurfaceReader, chatSurfaceLibrary} {
 		withDocling := server.nvidiaMessages("Que dit le cours ?", "", nil, nil, chat.Profile{}, ready, surface)
 		withoutDocling := server.nvidiaMessages("Que dit le cours ?", "", nil, nil, chat.Profile{}, fallback, surface)
@@ -190,7 +189,6 @@ func TestChatPromptsRequireArtifactsAndFileReferences(t *testing.T) {
 }
 
 func TestStudyPersonaAndUserPromptShareTheSamePredicate(t *testing.T) {
-	server := New(config.Config{})
 	evidence := []reader.Evidence{{CitationID: "S1", Text: "Une preuve."}}
 	ready := &documentStudy{KnowledgeSource: "docling", Retrieval: reader.Retrieval{Evidence: evidence}}
 	noEvidence := &documentStudy{KnowledgeSource: "source-fallback", Status: "artifact-unavailable"}

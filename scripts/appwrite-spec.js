@@ -173,6 +173,42 @@ export const TABLES = [
       { key: 'idx_pdf_annot_user', type: 'key', columns: ['userId', '$updatedAt'] },
     ],
   },
+  {
+    id: 'dav_tokens',
+    name: 'Tokens WebDAV personnels',
+    rowSecurity: true,
+    permissions: [`create("${ROLE_CREATE}")`],
+    columns: [
+      { type: 'string', key: 'userId', size: 36, required: true },
+      { type: 'string', key: 'tokenHash', size: 64, required: true },
+      { type: 'string', key: 'label', size: 80, required: false, default: '' },
+      { type: 'datetime', key: 'lastUsedAt', required: false },
+    ],
+    indexes: [
+      { key: 'uniq_dav_token_hash', type: 'unique', columns: ['tokenHash'] },
+      { key: 'idx_dav_token_user', type: 'key', columns: ['userId', '$createdAt'] },
+    ],
+  },
+  {
+    id: 'user_file_overrides',
+    name: 'Modifications personnelles WebDAV',
+    rowSecurity: true,
+    permissions: [`create("${ROLE_CREATE}")`],
+    columns: [
+      { type: 'string', key: 'userId', size: 36, required: true },
+      { type: 'string', key: 'pathKey', size: 64, required: true },
+      { type: 'string', key: 'filePath', size: 1024, required: true },
+      { type: 'enum', key: 'action', elements: ['override', 'created', 'deleted'], required: false, default: 'override' },
+      { type: 'string', key: 'storageFileId', size: 64, required: false, default: '' },
+      { type: 'string', key: 'contentType', size: 160, required: false, default: 'application/octet-stream' },
+      { type: 'integer', key: 'size', required: false, min: 0, max: 104857600, default: 0 },
+      { type: 'string', key: 'etag', size: 64, required: false, default: '' },
+    ],
+    indexes: [
+      { key: 'uniq_override_user_path', type: 'unique', columns: ['userId', 'pathKey'] },
+      { key: 'idx_override_user_updated', type: 'key', columns: ['userId', '$updatedAt'] },
+    ],
+  },
 ];
 
 /** Keep setup/status/dry-run aligned with the IDs consumed by the Go API. */
@@ -184,6 +220,8 @@ export function configuredTables(env = {}) {
     messages: env.APPWRITE_MESSAGES_TABLE_ID,
     annotations: env.APPWRITE_ANNOTATIONS_TABLE_ID,
     pdf_annotations_v2: env.APPWRITE_PDF_ANNOTATIONS_TABLE_ID,
+    dav_tokens: env.APPWRITE_DAV_TOKENS_TABLE_ID,
+    user_file_overrides: env.APPWRITE_USER_FILE_OVERRIDES_TABLE_ID,
   };
   const seen = new Set();
   return TABLES.map((table) => {

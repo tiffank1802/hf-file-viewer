@@ -94,7 +94,14 @@ func (s *Server) handleAuth(w http.ResponseWriter, r *http.Request) error {
 		return s.allow(w, r, http.MethodPost, s.handleAuthPassword)
 	case "/api/auth/profile":
 		return s.allow(w, r, http.MethodPost, s.handleAuthProfile)
+	case "/api/auth/dav-tokens":
+		return s.handleDavTokens(w, r)
+	case "/api/auth/verify-dav-token":
+		return s.allow(w, r, http.MethodPost, s.handleVerifyDavToken)
 	default:
+		if strings.HasPrefix(r.URL.Path, "/api/auth/dav-tokens/") {
+			return s.handleDavTokenItem(w, r)
+		}
 		return catalog.Error(http.StatusNotFound, "Route API introuvable.")
 	}
 }
@@ -469,10 +476,14 @@ func (s *Server) appwrite() *appwrite.Client {
 		FavoritesTable:      s.cfg.AppwriteFavoritesTable,
 		ConversationsTable:  s.cfg.AppwriteConversationsTable,
 		MessagesTable:       s.cfg.AppwriteMessagesTable,
-		AnnotationsTable:    s.cfg.AppwriteAnnotationsTable,
-		PDFAnnotationsTable: s.cfg.AppwritePDFAnnotationsTable,
-		Flavor:              s.cfg.AppwriteFlavor,
-		HTTP:                s.authClient,
+		AnnotationsTable:       s.cfg.AppwriteAnnotationsTable,
+		PDFAnnotationsTable:    s.cfg.AppwritePDFAnnotationsTable,
+		DavTokensTable:         s.cfg.AppwriteDavTokensTable,
+		UserFileOverridesTable: s.cfg.AppwriteUserFileOverridesTable,
+		UserFilesBucket:        s.cfg.AppwriteUserFilesBucket,
+		APIKey:                 s.cfg.AppwriteAPIKey,
+		Flavor:                 s.cfg.AppwriteFlavor,
+		HTTP:                   s.authClient,
 	}
 }
 
