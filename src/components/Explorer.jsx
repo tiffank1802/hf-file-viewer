@@ -1,12 +1,13 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   FiAlertCircle, FiArrowDown, FiArrowLeft, FiArrowRight, FiArrowUp, FiChevronRight,
-  FiColumns, FiExternalLink, FiFolder, FiGrid, FiImage, FiInfo, FiList, FiMoreHorizontal, FiRefreshCw, FiSearch, FiEye,
+  FiCloudOff, FiColumns, FiExternalLink, FiEye, FiFolder, FiGrid, FiImage, FiInfo, FiList, FiMoreHorizontal, FiRefreshCw, FiSearch, FiTrash2, FiX,
 } from 'react-icons/fi';
 import { huggingFaceFolderUrl } from '../services/api';
-import { displayExplorerName, selectExplorerItem, SORT_LABELS, sortExplorerItems } from '../utils/explorer';
+import { useOfflineFiles } from '../hooks/useOfflineFiles';
+import { displayExplorerName, OS_STYLE_LABELS, resolveExplorerOs, selectExplorerItem, SORT_LABELS, sortExplorerItems } from '../utils/explorer';
 import { groupExplorerItems } from '../utils/explorerGroups';
-import { applyFolderCounts, getBreadcrumbs, getName, parentPath } from '../utils/files';
+import { applyFolderCounts, formatBytes, getBreadcrumbs, getName, parentPath } from '../utils/files';
 import EntryActions from './explorer/EntryActions';
 import ExplorerTabs from './explorer/ExplorerTabs';
 import FinderPreview from './explorer/FinderPreview';
@@ -25,7 +26,7 @@ const VIEW_LABELS = Object.fromEntries(VIEWS.map(({ value, label }) => [value, l
 const EMPTY_SELECTION = { paths: new Set(), anchor: null, current: null, item: null };
 const EMPTY_EXPANDED = new Set();
 
-function ExplorerContent({ library, catalog, settings, onOpenFile, onReadFile, onOpenSearch, favorites, onToggleFavorite, personal, menuButton }) {
+function ExplorerContent({ library, catalog, settings, onOpenFile, onReadFile, onOpenSearch, favorites, onToggleFavorite, personal, menuButton, offline }) {
   const { preferences, onSort, setPreference } = settings;
   const [perTab, setPerTab] = useState({});
   const [menu, setMenu] = useState(null);
@@ -99,8 +100,29 @@ function ExplorerContent({ library, catalog, settings, onOpenFile, onReadFile, o
     } else next.add(itemPath);
     updateTab(() => ({ expanded: next }));
   };
-  const actions = { selected: selection.paths, select, selectFromColumn, open, showActions, tagsFor: preferences.showTags ? personal?.tagsFor : undefined,
-    preferTouchSelection: preferences.showPreview, displayName: (item) => displayExplorerName(item, preferences.showExtensions) };
+  const { online: isOnline, reconcileFolder } = offline;
+  useEffect(() => {
+    if (!library.loading && !library.error && isOnline) {
+      reconcileFolder(path, library.items);
+    }
+  }, [library.loading, library.error, library.items, isOnline, reconcileFolder, path]);
+  const toggleOfflineItem = (item) => {
+    if (offline.offlinePaths.has(item.path)) offline.removeFile(item.path);
+    else offline.saveFile(item);
+  };
+  const actions = {
+    selected: selection.paths,
+    select,
+    selectFromColumn,
+    open,
+    showActions,
+    tagsFor: preferences.showTags ? personal?.tagsFor : undefined,
+    preferTouchSelection: preferences.showPreview,
+    displayName: (item) => displayExplorerName(item, preferences.showExtensions),
+    offlinePaths: offline.offlinePaths,
+    busyOfflinePaths: offline.busyPaths,
+    online: offline.online,
+  };
   const sharedProps = { folder: library, items: visibleOrder, groups, preferences, actions };
   const selectedItem = selection.paths.has(selection.current) ? selection.item : null;
   const showFolderMenu = (trigger, x, y) => {
@@ -143,6 +165,7 @@ function ExplorerContent({ library, catalog, settings, onOpenFile, onReadFile, o
       { label: 'Dossier parent', action: () => library.navigate(parentPath(path), { scroll: false }), disabled: !path },
       { label: 'Actualiser le dossier', action: library.retry },
       { label: 'Rechercher dans ce dossier', action: () => onOpenSearch(path) },
+      { label: 'Rendre ce dossier disponible hors ligne', action: () => offline.saveFolder(path, library.items), disabled: !fileCount },
     ] },
     { label: 'Présentation', items: [
       ...VIEWS.map(({ label, value }) => ({ label, active: preferences.view === value, action: () => setPreference('view', value) })),
@@ -177,10 +200,16 @@ function ExplorerContent({ library, catalog, settings, onOpenFile, onReadFile, o
         </nav>}
         <button type="button" className="finder-search-button" onClick={() => onOpenSearch(path)} aria-label="Rechercher depuis ce dossier" title="Rechercher"><FiSearch aria-hidden="true" /><span>Rechercher</span></button>
       </div>
-      {library.error && (
+      {(library.error || !offline.online) && (
         <div className="finder-offline-banner" role="status">
-          <FiAlertCircle aria-hidden="true" /><span>Le service distant est indisponible. Seules les ressources locales sont affichées.</span>
-          {items.length > 0 && <button type="button" onClick={library.retry}><FiRefreshCw aria-hidden="true" /> Réessayer</button>}
+          <FiAlertCircle aria-hidden="true" /><span>{!offline.online ? 'Mode hors connexion. Seuls les fichiers enregistrés hors ligne sont ouvrables.' : 'Le service distant est indisponible. Seules les ressources locales sont affichées.'}</span>
+          {offline.online && items.length > 0 && <button type="button" onClick={library.retry}><FiRefreshCw aria-hidden="true" /> Réessayer</button>}
+        </div>
+      )}
+      {offline.notice && (
+        <div className="finder-offline-banner finder-offline-notice" role="status">
+          <FiAlertCircle aria-hidden="true" /><span>{offline.notice}</span>
+          <button type="button" aria-label="Fermer" onClick={() => offline.setNotice('')}><FiX aria-hidden="true" /></button>
         </div>
       )}
       <div className={`finder-content-layout${preferences.showPreview ? ' finder-with-preview' : ''}`}>
@@ -220,18 +249,40 @@ function ExplorerContent({ library, catalog, settings, onOpenFile, onReadFile, o
         </div>
       </footer>}
       {menu?.path === path && menu.activeId === activeId && <EntryActions menu={menu} favorite={favorites.includes(menu.item.path)} onToggleFavorite={onToggleFavorite}
-        onOpen={open} onOpenInTab={library.canAddTab ? (item) => library.addTab(item.path) : undefined} onClose={() => setMenu(null)} tags={personal?.tagsFor(menu.item.path)} onToggleTag={personal?.toggleTag} onAttachTag={personal?.attachTag} canCreateTag={personal?.canCreateTag} />}
+        onOpen={open} onOpenInTab={library.canAddTab ? (item) => library.addTab(item.path) : undefined} onClose={() => setMenu(null)} tags={personal?.tagsFor(menu.item.path)} onToggleTag={personal?.toggleTag} onAttachTag={personal?.attachTag} canCreateTag={personal?.canCreateTag}
+        isOffline={offline.offlinePaths.has(menu.item.path)} onToggleOffline={toggleOfflineItem} />}
       {folderMenu?.path === path && folderMenu.activeId === activeId && <FolderActions anchor={folderMenu} groups={contextGroups} heading="Actions du dossier" onClose={() => setFolderMenu(null)} />}
     </>
   );
 }
 
 export default function Explorer(props) {
-  const { settings, library } = props;
+  const { settings, library, onOpenSearch } = props;
   const { preferences, setPreference, onSort } = settings;
   const menuButton = useRef(null);
+  const offline = useOfflineFiles();
+  const [offlineOpen, setOfflineOpen] = useState(false);
+  const resolvedOs = resolveExplorerOs(preferences.osStyle);
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.target.closest('input, select, textarea')) return;
+      if (event.altKey && !event.ctrlKey && !event.metaKey) {
+        if (event.key === 'ArrowLeft') { event.preventDefault(); library.goBack(); }
+        if (event.key === 'ArrowRight') { event.preventDefault(); library.goForward(); }
+        if (event.key === 'ArrowUp' && library.path) { event.preventDefault(); library.navigate(parentPath(library.path), { scroll: false }); }
+      }
+      if ((event.ctrlKey || (resolvedOs === 'macos' && event.metaKey)) && event.key.toLowerCase() === 'l') {
+        event.preventDefault();
+        onOpenSearch(library.path);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [library, onOpenSearch, resolvedOs]);
+
   return (
-    <section className="explorer-panel finder-panel glass-panel" aria-labelledby="explorer-title">
+    <section className="explorer-panel finder-panel glass-panel" data-explorer-os={resolvedOs} aria-labelledby="explorer-title">
       <div className="finder-toolbar" aria-label="Ruban de l’explorateur">
         <div className="finder-ribbon-group" role="group" aria-label="Mode d’affichage">
           <span className="finder-ribbon-label" aria-hidden="true">Affichage</span>
@@ -255,12 +306,24 @@ export default function Explorer(props) {
           </button>
           </div>
         </div>
+        <div className="finder-ribbon-group" role="group" aria-label="Style d’explorateur">
+          <span className="finder-ribbon-label" aria-hidden="true">Style OS</span>
+          <div className="finder-preferences">
+            <select value={preferences.osStyle} aria-label="Style d’explorateur" title="Expérience explorateur" onChange={(event) => setPreference('osStyle', event.target.value)}>
+              {Object.entries(OS_STYLE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </div>
+        </div>
         <div className="finder-ribbon-group" role="group" aria-label="Présentation et actions">
           <span className="finder-ribbon-label" aria-hidden="true">Présentation</span>
           <div className="finder-preferences">
           {preferences.view === 'grid' && <select value={preferences.iconSize} aria-label="Taille des icônes" title="Taille des icônes" onChange={(event) => setPreference('iconSize', event.target.value)}>
             <option value="small">Petites</option><option value="medium">Moyennes</option><option value="large">Grandes</option>
           </select>}
+          <button type="button" className="finder-sort-direction finder-offline-toggle" aria-label="Fichiers hors ligne"
+            aria-pressed={offlineOpen} title="Fichiers hors ligne" onClick={() => setOfflineOpen((v) => !v)}>
+            <FiCloudOff aria-hidden="true" />{offline.stats.count > 0 && <span className="finder-offline-count">{offline.stats.count}</span>}
+          </button>
           <button type="button" className="finder-sort-direction finder-preview-toggle" aria-label="Prévisualisation"
             aria-pressed={preferences.showPreview} title={preferences.showPreview ? 'Masquer la prévisualisation' : 'Afficher la prévisualisation'}
             onClick={() => setPreference('showPreview', !preferences.showPreview)}><FiEye aria-hidden="true" /></button>
@@ -270,10 +333,35 @@ export default function Explorer(props) {
           </div>
         </div>
       </div>
+      {offlineOpen && (
+        <div className="finder-offline-drawer" role="region" aria-label="Fichiers disponibles hors ligne">
+          <div className="finder-offline-drawer-head">
+            <strong>Hors ligne ({offline.stats.count}) · {formatBytes(offline.stats.offlineBytes)}{offline.stats.quota > 0 ? ` / ${formatBytes(offline.stats.quota)}` : ''}</strong>
+            <div className="finder-offline-drawer-actions">
+              {offline.stats.count > 0 && <button type="button" onClick={() => offline.clearAll()}><FiTrash2 aria-hidden="true" /> Tout vider</button>}
+              <button type="button" aria-label="Fermer" onClick={() => setOfflineOpen(false)}><FiX aria-hidden="true" /></button>
+            </div>
+          </div>
+          {offline.stats.quotaWarning && <p className="finder-offline-quota-warn" role="alert">Attention : votre stockage local dépasse 80 % du quota navigateur.</p>}
+          {offline.offlineItems.length === 0 ? (
+            <p className="finder-tag-message">Aucun fichier enregistré. Utilisez « Rendre disponible hors ligne » sur un fichier ou un dossier (max 100 Mo / fichier).</p>
+          ) : (
+            <ul className="finder-offline-list">
+              {offline.offlineItems.map((item) => (
+                <li key={item.path}>
+                  <button type="button" className="finder-offline-open" onClick={() => props.onOpenFile(item)}>{item.name}</button>
+                  <span className="finder-offline-meta">{formatBytes(item.size)}</span>
+                  <button type="button" aria-label={`Retirer ${item.name} du mode hors ligne`} onClick={() => offline.removeFile(item.path)}><FiTrash2 aria-hidden="true" /></button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       {(preferences.showTabs || library.tabs.length > 1) && <ExplorerTabs library={library} />}
       <div role={preferences.showTabs || library.tabs.length > 1 ? 'tabpanel' : undefined} id="finder-tab-panel"
         aria-labelledby={preferences.showTabs || library.tabs.length > 1 ? `tab-${library.activeId}` : undefined}>
-        <ExplorerContent {...props} menuButton={menuButton} />
+        <ExplorerContent {...props} menuButton={menuButton} offline={offline} />
       </div>
     </section>
   );

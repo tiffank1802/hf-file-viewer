@@ -17,6 +17,7 @@ import { createAnnotation, listPDFAnnotations } from '../services/annotations';
 import { fileProxyUrl, huggingFaceFileUrl, mediaFileUrl } from '../services/api';
 import { getOrCreateCanvasForDocument } from '../services/canvasesApi.js';
 import { enqueueMutation, readPendingMutations, subscribePendingMutations } from '../services/mutationQueue';
+import { getOfflineBlobUrl, getOfflineFileResponse } from '../services/offlineStore';
 import { fetchPDFRevision, hashPDFBytes } from '../services/reader';
 import { formatBytes, getExtension } from '../utils/files';
 import { isAndroidRuntime, isTauriRuntime } from '../utils/runtime';
@@ -103,10 +104,35 @@ export default function PreviewModal({ file, onClose, favorite, onToggleFavorite
   // document matches the expected URL (strong-etag first, SHA-256 hash of
   // the bytes as the fallback when the origin sends no strong ETag).
   const pdfPath = file?.path || '';
+  const [offlineUrl, setOfflineUrl] = useState('');
+  const [offlinePath, setOfflinePath] = useState('');
+  const activeOfflineUrl = pdfPath && offlinePath === pdfPath ? offlineUrl : '';
   const embeddedPdfReader = Boolean(
     file && file.kind === 'pdf' && (file.chatPDFPreview || isTauriRuntime() || isAndroidRuntime()),
   );
-  const expectedPdfUrl = pdfPath ? fileProxyUrl(pdfPath) : '';
+  const expectedPdfUrl = pdfPath ? (activeOfflineUrl || fileProxyUrl(pdfPath)) : '';
+
+  useEffect(() => {
+    if (!pdfPath) return undefined;
+    let cancelled = false;
+    let created = '';
+    getOfflineBlobUrl(pdfPath)
+      .then((blobUrl) => {
+        if (!blobUrl) return;
+        if (cancelled) {
+          URL.revokeObjectURL(blobUrl);
+          return;
+        }
+        created = blobUrl;
+        setOfflinePath(pdfPath);
+        setOfflineUrl(blobUrl);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      if (created) URL.revokeObjectURL(created);
+    };
+  }, [pdfPath]);
   const [pdfProxy, setPdfProxy] = useState(null);
   const [pdfProxyUrl, setPdfProxyUrl] = useState('');
   const [pdfIdentity, setPdfIdentity] = useState({ strategy: '', revision: '', size: 0, maxHashBytes: 0 });
@@ -392,7 +418,12 @@ export default function PreviewModal({ file, onClose, favorite, onToggleFavorite
 
     const controller = new AbortController();
     setTextLoading(true);
-    fetch(fileProxyUrl(file.path), { signal: controller.signal })
+    getOfflineFileResponse(file.path)
+      .catch(() => null)
+      .then((cached) => {
+        if (cached) return cached;
+        return fetch(fileProxyUrl(file.path), { signal: controller.signal });
+      })
       .then((response) => {
         if (!response.ok) throw new Error('Aperçu indisponible.');
         return response.text();
@@ -418,7 +449,8 @@ export default function PreviewModal({ file, onClose, favorite, onToggleFavorite
 
   if (!file) return null;
 
-  const proxyUrl = fileProxyUrl(file.path);
+  const proxyUrl = activeOfflineUrl || fileProxyUrl(file.path);
+  const mediaUrl = activeOfflineUrl || mediaFileUrl(file.path);
   const extension = getExtension(file.path).toUpperCase() || 'FICHIER';
   const canStudy = ['pdf', 'office', 'text', 'image'].includes(file.kind);
   const canOpenReader = canOpenStructuredReader(file.path);
@@ -513,7 +545,7 @@ export default function PreviewModal({ file, onClose, favorite, onToggleFavorite
       return <div className="image-preview"><img src={proxyUrl} alt={file.name} /></div>;
     }
     if (file.kind === 'video') {
-      return <div className="media-preview"><video src={mediaFileUrl(file.path)} controls preload="metadata" /></div>;
+      return <div className="media-preview"><video src={mediaUrl} controls preload="metadata" /></div>;
     }
     if (file.kind === 'audio') {
       return (
@@ -521,7 +553,7 @@ export default function PreviewModal({ file, onClose, favorite, onToggleFavorite
           <span><FileTypeIcon kind="audio" size={42} /></span>
           <h3>{file.name}</h3>
           <p>Ressource audio · {formatBytes(file.size)}</p>
-          <audio src={mediaFileUrl(file.path)} controls preload="metadata" />
+          <audio src={mediaUrl} controls preload="metadata" />
         </div>
       );
     }

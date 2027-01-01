@@ -333,3 +333,156 @@
   .finder-preview-pane .office-web-preview { flex: 1; min-height: 170px; }
   .finder-preview-pane .docx-preview { padding: 5px; }
 }
+
+/* --- Multi-OS explorer themes (zero logic duplication via data-explorer-os) --- */
+@layer components {
+  [data-explorer-os="windows"] {
+    --folder-back: #d99b1e;
+    --folder-tab: #ffe08a;
+    --folder-front-top: #ffd666;
+    --folder-front-mid: #f7c143;
+    --folder-front-bot: #e3a21a;
+    --folder-stroke: #c4840c;
+    --finder-blue: #0067c0;
+    --finder-selection: rgba(0, 103, 192, 0.14);
+    border-radius: 8px;
+  }
+  [data-explorer-os="windows"] .finder-toolbar {
+    border-radius: 6px 6px 0 0;
+    border-bottom: 1px solid var(--finder-edge);
+  }
+  [data-explorer-os="windows"] .finder-navigation {
+    border-radius: 4px;
+    background: var(--surface, rgba(255, 255, 255, 0.72));
+    border: 1px solid var(--finder-edge);
+    padding: 4px 8px;
+  }
+  [data-explorer-os="windows"] .finder-entry-button {
+    border-radius: 4px;
+  }
+  [data-explorer-os="windows"] .finder-status {
+    justify-content: space-between;
+    font-size: 0.74rem;
+    border-top: 1px solid var(--finder-edge);
+  }
+
+  [data-explorer-os="linux"] {
+    --folder-back: #3584e4;
+    --folder-tab: #99c1f1;
+    --folder-front-top: #62a0ea;
+    --folder-front-mid: #4a90d9;
+    --folder-front-bot: #3584e4;
+    --folder-stroke: #1c71d8;
+    --finder-blue: #3584e4;
+    --finder-selection: rgba(53, 132, 228, 0.16);
+    border-radius: 14px;
+  }
+  [data-explorer-os="linux"] .finder-navigation {
+    justify-content: space-between;
+  }
+  [data-explorer-os="linux"] .finder-path {
+    background: rgba(127, 127, 127, 0.12);
+    border-radius: 999px;
+    padding: 3px 12px;
+    justify-content: center;
+  }
+  [data-explorer-os="linux"] .finder-path button {
+    border-radius: 999px;
+    padding: 2px 8px;
+  }
+  [data-explorer-os="linux"] .finder-entry-button {
+    border-radius: 10px;
+  }
+
+  /* Offline badges & drawer */
+  .finder-entry-button { position: relative; }
+  .finder-offline-badge {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    background: #1a7f37;
+    color: #fff;
+    font-size: 10px;
+    pointer-events: none;
+  }
+  .finder-offline-badge.is-busy {
+    background: var(--finder-blue, #0067c0);
+    animation: finder-spin 1s linear infinite;
+  }
+  @keyframes finder-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+  .finder-entry-button.is-unavailable-offline {
+    opacity: 0.45;
+  }
+  .finder-offline-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    width: auto;
+    padding: 0 7px;
+  }
+  .finder-offline-count {
+    font-size: 0.7rem;
+    font-weight: 700;
+  }
+  .finder-offline-drawer {
+    border: 1px solid var(--finder-edge);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin: 8px 12px 0;
+    font-size: 0.8rem;
+  }
+  .finder-offline-drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .finder-offline-drawer-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .finder-offline-quota-warn {
+    color: #b45309;
+    font-weight: 600;
+    margin: 4px 0;
+  }
+  .finder-offline-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 4px;
+    max-height: 180px;
+    overflow-y: auto;
+  }
+  .finder-offline-list li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .finder-offline-open {
+    flex: 1;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .finder-offline-meta {
+    color: var(--finder-muted);
+    font-size: 0.72rem;
+  }
+  .finder-offline-notice {
+    justify-content: space-between;
+  }
+}

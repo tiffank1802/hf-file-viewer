@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FiArrowRight, FiDownload, FiEye, FiHeart, FiInfo, FiLink, FiPlusSquare, FiShare2, FiTag, FiX } from 'react-icons/fi';
+import { FiArrowRight, FiCheckCircle, FiCloudOff, FiDownload, FiEye, FiHeart, FiInfo, FiLink, FiPlusSquare, FiShare2, FiTag, FiX } from 'react-icons/fi';
 import { fileProxyUrl, huggingFaceFileUrl } from '../../services/api';
 import { itemType } from '../../utils/explorer';
 import { MAX_TAG_NAME, normalizeTagName, TAG_COLORS } from '../../utils/explorerPersonal';
@@ -7,7 +7,7 @@ import { formatBytes, formatDate, formatFolderCount } from '../../utils/files';
 import { hrefFromLibraryPath } from '../../utils/routes';
 import { FileTypeIcon } from '../Icons';
 
-export default function EntryActions({ menu, favorite, onToggleFavorite, onOpen, onOpenInTab, onClose, tags = [], onToggleTag, onAttachTag, canCreateTag }) {
+export default function EntryActions({ menu, favorite, onToggleFavorite, onOpen, onOpenInTab, onClose, tags = [], onToggleTag, onAttachTag, canCreateTag, isOffline = false, onToggleOffline }) {
   const dialog = useRef(null);
   const infoHeading = useRef(null);
   const [info, setInfo] = useState(menu.info ?? false);
@@ -101,6 +101,12 @@ export default function EntryActions({ menu, favorite, onToggleFavorite, onOpen,
             <button type="button" onClick={() => { onClose(); onOpen(item); }}>{directory ? <FiArrowRight aria-hidden="true" /> : <FiEye aria-hidden="true" />}{directory ? 'Ouvrir le dossier' : 'Coup d’œil'}</button>
             {directory && onOpenInTab && <button type="button" onClick={() => { onClose(); onOpenInTab(item); }}><FiPlusSquare aria-hidden="true" />Ouvrir dans un nouvel onglet</button>}
             {!directory && <a href={fileProxyUrl(item.path, true)} download><FiDownload aria-hidden="true" />Télécharger</a>}
+            {!directory && onToggleOffline && (
+              <button type="button" aria-pressed={isOffline} onClick={() => { onClose(); onToggleOffline(item); }}>
+                {isOffline ? <FiCheckCircle aria-hidden="true" /> : <FiCloudOff aria-hidden="true" />}
+                {isOffline ? 'Retirer du mode hors ligne' : 'Rendre disponible hors ligne'}
+              </button>
+            )}
             <button type="button" onClick={copyLink}><FiLink aria-hidden="true" />Copier le lien</button>
             {typeof navigator.share === 'function' && <button type="button" onClick={share}><FiShare2 aria-hidden="true" />Partager</button>}
             <button type="button" aria-pressed={favorite} onClick={() => { onClose(); onToggleFavorite(item); }}><FiHeart aria-hidden="true" />{favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}</button>

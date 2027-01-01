@@ -9,6 +9,8 @@ export const GRID_SPACING = ['compact', 'normal', 'wide'];
 export const TEXT_SIZES = ['small', 'normal', 'large'];
 export const BACKGROUNDS = ['white', 'blue', 'gray'];
 export const LIST_COLUMNS = ['date', 'kind', 'size'];
+export const OS_STYLES = ['auto', 'macos', 'windows', 'linux'];
+export const OS_STYLE_LABELS = { auto: 'Auto', macos: 'macOS', windows: 'Windows', linux: 'Linux' };
 export const FOLDER_PRESENTATION_KEYS = [
   'view', 'sort', 'direction', 'group', 'iconSize', 'gridSpacing', 'labelPosition', 'textSize',
   'background', 'showItemInfo', 'showIconPreview', 'listColumns', 'foldersFirst', 'showTags',
@@ -20,6 +22,7 @@ export const DEFAULT_PREFERENCES = {
   showItemInfo: false, showIconPreview: false, listColumns: LIST_COLUMNS, foldersFirst: true, showTags: true,
   columnWidth: 'normal', galleryThumbSize: 'medium', showFilmstrip: true, showExtensions: true,
   showPath: true, showStatus: true, showSidebar: true, showTabs: true, showPreview: false, showPreviewDetails: true,
+  osStyle: 'auto',
 };
 const collator = new Intl.Collator('fr', { numeric: true, sensitivity: 'base' });
 const IMAGE_PREVIEW_LIMIT = 5 * 1024 * 1024;
@@ -50,7 +53,21 @@ export function explorerPreferences(value) {
     showTabs: value?.showTabs !== false,
     showPreview: value?.showPreview === true,
     showPreviewDetails: value?.showPreviewDetails !== false,
+    osStyle: OS_STYLES.includes(value?.osStyle) ? value.osStyle : 'auto',
   };
+}
+
+export function detectBrowserOs(nav = typeof navigator !== 'undefined' ? navigator : null) {
+  const hint = `${nav?.userAgentData?.platform || ''} ${nav?.platform || ''} ${nav?.userAgent || ''}`.toLowerCase();
+  if (/win/.test(hint)) return 'windows';
+  if (/mac|iphone|ipad|ipod/.test(hint)) return 'macos';
+  if (/linux|x11|cros/.test(hint)) return 'linux';
+  return 'macos';
+}
+
+export function resolveExplorerOs(osStyle = 'auto', nav = typeof navigator !== 'undefined' ? navigator : null) {
+  if (osStyle === 'macos' || osStyle === 'windows' || osStyle === 'linux') return osStyle;
+  return detectBrowserOs(nav);
 }
 
 export function folderPresentation(value) {

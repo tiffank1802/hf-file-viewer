@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { FiChevronDown, FiChevronRight, FiDownload, FiEye, FiMoreHorizontal } from 'react-icons/fi';
+import { FiCheckCircle, FiChevronDown, FiChevronRight, FiDownload, FiEye, FiLoader, FiMoreHorizontal } from 'react-icons/fi';
 import { useFolder } from '../../hooks/useFolder';
 import { fileProxyUrl } from '../../services/api';
 import { applyFolderCounts, formatBytes, formatDate, formatFolderCount, getBreadcrumbs, getName } from '../../utils/files';
@@ -65,13 +65,17 @@ function EntryButton({ item, layout, siblings, actions, current = false, columnP
   const selected = actions.selected.has(item.path);
   const name = actions.displayName(item);
   const tags = actions.tagsFor?.(item.path)?.filter((tag) => tag.active) ?? [];
+  const isOffline = actions.offlinePaths?.has(item.path) ?? false;
+  const isBusyOffline = actions.busyOfflinePaths?.has(item.path) ?? false;
+  const unavailableOffline = item.type === 'file' && actions.online === false && !isOffline;
   return (
     <button
-      className="finder-entry-button"
+      className={`finder-entry-button${unavailableOffline ? ' is-unavailable-offline' : ''}${isOffline ? ' is-saved-offline' : ''}`}
       type="button"
       data-finder-item={item.path}
       aria-pressed={selected}
       aria-current={current || undefined}
+      title={unavailableOffline ? 'Indisponible hors connexion' : undefined}
       aria-label={tags.length ? `${name} — ${tags.map((tag) => tag.label).join(', ')}` : name}
       onClick={(event) => {
         if (event.detail === 0) {
@@ -117,6 +121,8 @@ function EntryButton({ item, layout, siblings, actions, current = false, columnP
       }}
     >
       {children}
+      {isBusyOffline && <span className="finder-offline-badge is-busy" aria-label="Enregistrement hors ligne" title="Enregistrement hors ligne…"><FiLoader aria-hidden="true" /></span>}
+      {!isBusyOffline && isOffline && <span className="finder-offline-badge" aria-label="Disponible hors ligne" title="Disponible hors ligne"><FiCheckCircle aria-hidden="true" /></span>}
       {tags.length > 0 && <span className="finder-entry-tags" aria-hidden="true" title={tags.map((tag) => tag.label).join(', ')}>
         {tags.map((tag) => <i className="finder-tag-dot" key={tag.id} style={{ background: tag.color }} />)}
       </span>}

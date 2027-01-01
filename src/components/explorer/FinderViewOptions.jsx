@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { FiSliders } from 'react-icons/fi';
-import { LIST_COLUMNS, SORT_LABELS } from '../../utils/explorer';
+import { LIST_COLUMNS, OS_STYLE_LABELS, SORT_LABELS } from '../../utils/explorer';
 import { GROUP_LABELS } from '../../utils/explorerGroups';
 
 const SIZES = { small: 'Petite', medium: 'Moyenne', large: 'Grande' };
@@ -52,6 +52,7 @@ export default function FinderViewOptions({ settings, views, library }) {
       <summary aria-label="Options de présentation" title="Options de présentation" ref={summary}><FiSliders aria-hidden="true" /></summary>
       <div className="finder-option-panel" role="group" aria-label="Options du Finder">
         <fieldset><legend>Présentation</legend>
+          {choice('osStyle', 'Style d’explorateur', OS_STYLE_LABELS)}
           {choice('view', 'Mode d’affichage', views)}
           {choice('sort', 'Critère de tri', SORT_LABELS)}
           {choice('direction', 'Ordre du tri', DIRECTIONS)}
