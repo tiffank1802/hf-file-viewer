@@ -35,7 +35,7 @@ test('adapted library answers parse fenced code with the shared parser', () => {
   const adapted = adaptLibraryMessage({ content: 'Intro\n\n```js\nconst a = 1;\n```' });
   assert.deepEqual(parseMarkdownBlocks(adapted.text), [
     { type: 'paragraph', inline: [text('Intro')] },
-    { type: 'code', text: 'const a = 1;' },
+    { type: 'code', lang: 'js', text: 'const a = 1;' },
   ]);
   // Artifact fences keep their shared block shape for the renderer.
   const artifact = adaptLibraryMessage({ text: '```chart Ventes\n{"type":"bar","data":[]}\n```' });

@@ -1,7 +1,25 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
+import { FiCheck, FiCopy, FiDownload, FiMinus, FiPlus } from 'react-icons/fi';
 import { FileTypeIcon } from '../components/Icons';
 import { getFileKind } from '../utils/files';
 import { parseChartSpec, sanitizeSvgMarkup } from './markdownParse';
+
+// Lazy-loaded so Mermaid stays out of the initial bundle chunk.
+let mermaidLoader = null;
+function loadMermaid() {
+  if (!mermaidLoader) {
+    mermaidLoader = import('mermaid').then((mod) => mod.default || mod);
+  }
+  return mermaidLoader;
+}
+
+function isDarkTheme() {
+  if (typeof document === 'undefined') return false;
+  const theme = document.documentElement?.dataset?.theme;
+  if (theme === 'dark') return true;
+  if (theme === 'light') return false;
+  return Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+}
 
 // Re-exported so artifact consumers (and tests) can reach the pure
 // helpers from this module too; both live in markdownParse.js because
@@ -294,11 +312,134 @@ export function HtmlArtifact({ code, title }) {
 }
 
 // ---------------------------------------------------------------------------
+// Mermaid diagram artifacts (lazy import, strict security, streaming fallback)
+// ---------------------------------------------------------------------------
+
+export function MermaidArtifact({ code, title, headerExtra = null }) {
+  const heading = title || 'Diagramme';
+  const codeText = String(code ?? '').trim();
+  const reactId = useId().replace(/[^A-Za-z0-9_]/g, '');
+  const [svg, setSvg] = useState('');
+  const [failed, setFailed] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [copied, setCopied] = useState(false);
+  const clampZoom = (value) => Math.min(2.2, Math.max(0.5, value));
+
+  useEffect(() => {
+    if (!codeText) {
+      setSvg('');
+      setFailed(false);
+      return undefined;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const mermaid = await loadMermaid();
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: 'strict',
+          theme: isDarkTheme() ? 'dark' : 'default',
+          flowchart: { useMaxWidth: true, htmlLabels: false, curve: 'basis' },
+        });
+        const renderId = `mmd_${reactId}_${Date.now().toString(36)}`;
+        const result = await mermaid.render(renderId, codeText);
+        if (cancelled) return;
+        const renderedSvg = result?.svg || '';
+        if (!renderedSvg) {
+          setFailed(true);
+          return;
+        }
+        setSvg(renderedSvg);
+        setFailed(false);
+      } catch {
+        // Streaming fallback: incomplete/invalid syntax shows the source code.
+        if (!cancelled) {
+          setSvg('');
+          setFailed(true);
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [codeText, reactId]);
+
+  const copyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(codeText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Ignore clipboard denials
+    }
+  };
+
+  const downloadSvg = () => {
+    if (!svg) return;
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${(heading || 'diagramme').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.svg`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const svgSrc = useMemo(() => {
+    if (!svg) return '';
+    return `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`;
+  }, [svg]);
+
+  return (
+    <figure className="md-artifact md-mermaid">
+      <div className="md-mermaid-head">
+        <figcaption className="md-artifact-title">{heading}</figcaption>
+        <div className="md-mermaid-controls">
+          {headerExtra}
+          {!failed && svgSrc && (
+            <>
+              <button type="button" aria-label="Zoomer moins" onClick={() => setZoom((z) => clampZoom(z - 0.15))}><FiMinus aria-hidden="true" /></button>
+              <button type="button" aria-label="Réinitialiser le zoom" onClick={() => setZoom(1)}>{Math.round(zoom * 100)} %</button>
+              <button type="button" aria-label="Zoomer plus" onClick={() => setZoom((z) => clampZoom(z + 0.15))}><FiPlus aria-hidden="true" /></button>
+              <button type="button" aria-label="Télécharger le SVG" title="Télécharger SVG" onClick={downloadSvg}><FiDownload aria-hidden="true" /></button>
+            </>
+          )}
+          <button type="button" aria-label="Copier le code Mermaid" title="Copier" onClick={copyCode}>
+            {copied ? <FiCheck aria-hidden="true" /> : <FiCopy aria-hidden="true" />}
+          </button>
+        </div>
+      </div>
+      {failed || !svgSrc ? (
+        <pre className="md-pre md-mermaid-fallback"><code className="md-code">{codeText}</code></pre>
+      ) : (
+        <div
+          className="md-mermaid-viewport"
+          onWheel={(event) => {
+            if (!event.ctrlKey && !event.metaKey) return;
+            event.preventDefault();
+            setZoom((current) => clampZoom(current - event.deltaY * 0.002));
+          }}
+        >
+          <img
+            src={svgSrc}
+            alt={heading}
+            className="md-mermaid-img"
+            style={{ transform: `scale(${zoom})`, transformOrigin: 'top center' }}
+          />
+        </div>
+      )}
+    </figure>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Dispatcher
 // ---------------------------------------------------------------------------
 
 export function ArtifactRenderer({ kind, code, title }) {
   switch (kind) {
+    case 'mermaid':
+      return <MermaidArtifact code={code} title={title} />;
     case 'chart':
       return <ChartArtifact code={code} title={title} />;
     case 'svg':

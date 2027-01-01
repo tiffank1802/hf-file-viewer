@@ -559,7 +559,29 @@ function parseFenceInfo(line) {
   };
 }
 
-const ARTIFACT_FENCE_KINDS = new Set(['chart', 'svg', 'html']);
+const ARTIFACT_FENCE_KINDS = new Set(['chart', 'svg', 'html', 'mermaid']);
+
+const ALERT_MARKER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(?:\n|$)/i;
+
+function isTableSeparatorLine(line) {
+  const trimmed = String(line || '').trim();
+  if (!trimmed.includes('|') || !trimmed.includes('-')) return false;
+  const cells = splitTableRow(trimmed);
+  return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell));
+}
+
+function splitTableRow(line) {
+  let trimmed = String(line || '').trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
+  return trimmed.split('|').map((cell) => cell.trim());
+}
+
+function startsTable(lines, index) {
+  if (index + 1 >= lines.length) return false;
+  if (!lines[index].includes('|')) return false;
+  return isTableSeparatorLine(lines[index + 1]);
+}
 
 function matchHeading(line) {
   const match = line.match(/^\s{0,3}(#{1,3})(?!#)(?:\s+(.*?)\s*|\s*)$/);
@@ -634,6 +656,64 @@ function inlineToPlain(tokens) {
     }
   }
   return out.trim();
+}
+
+/**
+ * Sanitize a node label before embedding it in a Mermaid flowchart node.
+ * Neutralizes quotes, brackets, braces, parens, angle brackets, pipes, and
+ * newlines so untrusted markdown can never break or inject Mermaid syntax.
+ */
+export function sanitizeMermaidLabel(text, maxChars = 120) {
+  const cleaned = String(text ?? '')
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\\/g, ' ')
+    .replace(/"/g, "'")
+    .replace(/[`#]/g, '')
+    .replace(/[[\]{}()<>|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '…';
+  const chars = Array.from(cleaned);
+  return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('')}…` : cleaned;
+}
+
+/**
+ * Convert a hierarchical answer tree (from buildAnswerGraph) into a valid
+ * Mermaid flowchart definition with strict label sanitization and styling.
+ */
+export function answerGraphToMermaid(nodes, direction = 'TD') {
+  const list = Array.isArray(nodes) ? nodes : [];
+  if (!list.length) return '';
+  const dir = direction === 'LR' ? 'LR' : 'TD';
+  const lines = [
+    `flowchart ${dir}`,
+    '  classDef heading fill:#e8f1fb,stroke:#2563eb,stroke-width:1.5px,color:#0f172a,font-weight:bold',
+    '  classDef item fill:#f8fafc,stroke:#94a3b8,stroke-width:1px,color:#0f172a',
+    '  classDef paragraph fill:#f1f5f9,stroke:#cbd5e1,stroke-width:1px,color:#1e293b',
+    '  classDef code fill:#ecfdf5,stroke:#059669,stroke-width:1px,color:#064e3b',
+  ];
+  const walk = (node, parentId) => {
+    const id = String(node?.id || 'n').replace(/[^A-Za-z0-9_]/g, '_') || 'n';
+    const label = sanitizeMermaidLabel(node?.text);
+    const kind = ['heading', 'item', 'paragraph', 'code'].includes(node?.type) ? node.type : 'item';
+    if (kind === 'heading') {
+      lines.push(`  ${id}["${label}"]:::heading`);
+    } else if (kind === 'code') {
+      lines.push(`  ${id}["${label}"]:::code`);
+    } else {
+      lines.push(`  ${id}("${label}"):::${kind}`);
+    }
+    if (parentId) {
+      lines.push(`  ${parentId} --> ${id}`);
+    }
+    for (const child of Array.isArray(node?.children) ? node.children : []) {
+      walk(child, id);
+    }
+  };
+  for (const root of list) {
+    walk(root, null);
+  }
+  return lines.join('\n');
 }
 
 /**
@@ -742,8 +822,22 @@ export function parseMarkdownBlocks(text) {
       if (ARTIFACT_FENCE_KINDS.has(fenceInfo.kind)) {
         blocks.push({ type: 'artifact', kind: fenceInfo.kind, title: fenceInfo.title, code });
       } else {
-        blocks.push({ type: 'code', text: code });
+        blocks.push(fenceInfo.kind ? { type: 'code', lang: fenceInfo.kind, text: code } : { type: 'code', text: code });
       }
+      continue;
+    }
+
+    if (startsTable(lines, i)) {
+      const headers = splitTableRow(lines[i]).map((cell) => tokenizeInline(cell));
+      i += 2; // header + separator
+      const rows = [];
+      while (i < lines.length && lines[i].trim() !== '' && lines[i].includes('|') && !startsBlock(lines[i])) {
+        const rawCells = splitTableRow(lines[i]);
+        const normalized = headers.map((_, colIdx) => tokenizeInline(rawCells[colIdx] ?? ''));
+        rows.push(normalized);
+        i += 1;
+      }
+      blocks.push({ type: 'table', headers, rows });
       continue;
     }
 
@@ -768,7 +862,15 @@ export function parseMarkdownBlocks(text) {
         quoteLines.push(content);
         i += 1;
       }
-      blocks.push({ type: 'blockquote', inline: tokenizeInline(quoteLines.join('\n').trim()) });
+      const joined = quoteLines.join('\n').trim();
+      const alertMatch = joined.match(ALERT_MARKER_RE);
+      if (alertMatch) {
+        const alert = alertMatch[1].toLowerCase();
+        const body = joined.slice(alertMatch[0].length).trim();
+        blocks.push({ type: 'blockquote', alert, inline: tokenizeInline(body) });
+      } else {
+        blocks.push({ type: 'blockquote', inline: tokenizeInline(joined) });
+      }
       continue;
     }
 
@@ -791,7 +893,7 @@ export function parseMarkdownBlocks(text) {
     // Paragraph: consecutive lines that do not start another block.
     // A single newline becomes a break token; a blank line ends it.
     const paragraphLines = [];
-    while (i < lines.length && lines[i].trim() !== '' && !startsBlock(lines[i])) {
+    while (i < lines.length && lines[i].trim() !== '' && !startsBlock(lines[i]) && !startsTable(lines, i)) {
       paragraphLines.push(lines[i]);
       i += 1;
     }

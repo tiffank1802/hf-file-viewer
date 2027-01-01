@@ -182,7 +182,7 @@ test('parseMarkdownBlocks keeps fenced code literal without inline parsing', () 
     { type: 'code', text: '**not bold** [x](javascript:alert)' },
   ]);
   assert.deepEqual(parseMarkdownBlocks('```js\nconst a = 1;\n```'), [
-    { type: 'code', text: 'const a = 1;' },
+    { type: 'code', lang: 'js', text: 'const a = 1;' },
   ]);
   assert.deepEqual(parseMarkdownBlocks('```\nunclosed'), [
     { type: 'code', text: 'unclosed' },
@@ -353,10 +353,10 @@ test('parseMarkdownBlocks converts chart/svg/html fences to artifact blocks', ()
   ]);
   // Other fences keep the plain code block shape exactly as before.
   assert.deepEqual(parseMarkdownBlocks('```js\nconst a = 1;\n```'), [
-    { type: 'code', text: 'const a = 1;' },
+    { type: 'code', lang: 'js', text: 'const a = 1;' },
   ]);
   assert.deepEqual(parseMarkdownBlocks('```chartreuse\nx\n```'), [
-    { type: 'code', text: 'x' },
+    { type: 'code', lang: 'chartreuse', text: 'x' },
   ]);
   // An unclosed artifact fence still yields its collected code.
   assert.deepEqual(parseMarkdownBlocks('```html\n<p>ouvert'), [

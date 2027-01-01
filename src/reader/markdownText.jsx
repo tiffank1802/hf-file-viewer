@@ -1,9 +1,43 @@
 import { useMemo, useState } from 'react';
-import { FiActivity } from 'react-icons/fi';
+import { FiActivity, FiAlertCircle, FiAlertTriangle, FiCheck, FiCopy, FiInfo, FiZap } from 'react-icons/fi';
 import CitationLink from '../components/CitationLink';
 import AnswerGraph from './AnswerGraph';
 import { ArtifactRenderer, FileReference } from './artifacts';
 import { groupFileParagraphs, isSafeMarkdownUrl, parseMarkdownBlocks } from './markdownParse';
+
+const ALERT_META = {
+  note: { label: 'Note', Icon: FiInfo },
+  tip: { label: 'Astuce', Icon: FiZap },
+  important: { label: 'Important', Icon: FiAlertCircle },
+  warning: { label: 'Attention', Icon: FiAlertTriangle },
+  caution: { label: 'Prudence', Icon: FiAlertTriangle },
+};
+
+function CodeBlock({ lang, text }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Ignore clipboard denials
+    }
+  };
+  return (
+    <div className="md-code-block">
+      <div className="md-code-head">
+        <span className="md-code-lang">{lang || 'code'}</span>
+        <button type="button" className="md-code-copy" aria-label="Copier le code" onClick={copy}>
+          {copied ? <><FiCheck aria-hidden="true" /> Copié</> : <><FiCopy aria-hidden="true" /> Copier</>}
+        </button>
+      </div>
+      <pre className="md-pre">
+        <code className="md-code">{text}</code>
+      </pre>
+    </div>
+  );
+}
 
 // Citation markers ([S1], [S2], ...) are swapped for a private-use sentinel
 // before Markdown parsing, then swapped back for CitationLink chips while
@@ -34,6 +68,7 @@ export function MarkdownText({ text, className, onToggleTask }) {
 
 export function AssistantMessageBody({ message, citations, onCitation, onToggleTask }) {
   const [graphOpen, setGraphOpen] = useState(false);
+  const [copiedAll, setCopiedAll] = useState(false);
   const rawText = typeof message === 'string'
     ? message
     : message?.text ?? message?.content ?? '';
@@ -75,16 +110,34 @@ export function AssistantMessageBody({ message, citations, onCitation, onToggleT
     <div className="md-body">
       {renderBlocks(blocks, citationForId, onToggleTask)}
       {source.trim() && (
-        <button
-          type="button"
-          className="md-graph-button"
-          aria-expanded={graphOpen}
-          aria-label={graphOpen ? 'Masquer le graphe de cette réponse' : 'Afficher le graphe de cette réponse'}
-          onClick={() => setGraphOpen((open) => !open)}
-        >
-          <FiActivity aria-hidden="true" />
-          {graphOpen ? 'Masquer le graphe' : 'Graphe'}
-        </button>
+        <div className="md-answer-actions">
+          <button
+            type="button"
+            className="md-graph-button"
+            aria-expanded={graphOpen}
+            aria-label={graphOpen ? 'Masquer le graphe de cette réponse' : 'Afficher le graphe de cette réponse'}
+            onClick={() => setGraphOpen((open) => !open)}
+          >
+            <FiActivity aria-hidden="true" />
+            {graphOpen ? 'Masquer le graphe' : 'Graphe'}
+          </button>
+          <button
+            type="button"
+            className="md-graph-button"
+            aria-label="Copier la réponse"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(source);
+                setCopiedAll(true);
+                setTimeout(() => setCopiedAll(false), 1800);
+              } catch {
+                // Ignore clipboard denials
+              }
+            }}
+          >
+            {copiedAll ? <><FiCheck aria-hidden="true" /> Copié</> : <><FiCopy aria-hidden="true" /> Copier</>}
+          </button>
+        </div>
       )}
       {graphOpen && <AnswerGraph text={source} />}
     </div>
@@ -157,10 +210,29 @@ function renderBlocks(blocks, citationForId, onToggleTask, taskCounter = { value
         );
       }
       case 'code':
+        return <CodeBlock key={key} lang={block.lang} text={restoreCitationMarkers(block.text)} />;
+      case 'table':
         return (
-          <pre key={key} className="md-pre">
-            <code className="md-code">{restoreCitationMarkers(block.text)}</code>
-          </pre>
+          <div key={key} className="md-table-wrap">
+            <table className="md-table">
+              <thead>
+                <tr>
+                  {(block.headers || []).map((cell, ci) => (
+                    <th key={`${key}-h-${ci}`}>{renderInlineTokens(cell, citationForId, `${key}-h-${ci}`)}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {(block.rows || []).map((row, ri) => (
+                  <tr key={`${key}-r-${ri}`}>
+                    {row.map((cell, ci) => (
+                      <td key={`${key}-r-${ri}-${ci}`}>{renderInlineTokens(cell, citationForId, `${key}-r-${ri}-${ci}`)}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         );
       case 'artifact':
         return (
@@ -171,12 +243,23 @@ function renderBlocks(blocks, citationForId, onToggleTask, taskCounter = { value
             title={block.title}
           />
         );
-      case 'blockquote':
+      case 'blockquote': {
+        const meta = block.alert ? ALERT_META[block.alert] : null;
+        if (meta) {
+          const { label, Icon } = meta;
+          return (
+            <div key={key} className={`md-alert is-${block.alert}`} role="note">
+              <div className="md-alert-title"><Icon aria-hidden="true" /> {label}</div>
+              <div className="md-alert-body">{renderInlineTokens(block.inline, citationForId, key)}</div>
+            </div>
+          );
+        }
         return (
           <blockquote key={key}>
             {renderInlineTokens(block.inline, citationForId, key)}
           </blockquote>
         );
+      }
       case 'hr':
         return <hr key={key} />;
       default:

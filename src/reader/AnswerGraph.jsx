@@ -1,62 +1,34 @@
 import { useMemo, useState } from 'react';
-import { FiMinus, FiPlus } from 'react-icons/fi';
-import { buildAnswerGraph } from './markdownParse';
-
-const MIN_ZOOM = 0.5;
-const MAX_ZOOM = 2;
+import { answerGraphToMermaid, buildAnswerGraph } from './markdownParse';
+import { MermaidArtifact } from './artifacts';
 
 /**
- * Collapsible tree view of an assistant answer: the markdown structure
- * (headings -> branches, items/paragraphs/code -> leaves) rendered with
- * the FULL text of every node, wrapped and zoomable (buttons + Ctrl/⌘
- * wheel). Nothing is clipped: long labels wrap and the viewport scrolls.
+ * Interactive Mermaid flowchart view of an assistant answer: converts the
+ * markdown hierarchy (headings -> branches, items/paragraphs/code -> leaves)
+ * into a sanitized flowchart TD / LR diagram rendered via lazy-loaded Mermaid.
  */
 export default function AnswerGraph({ text }) {
+  const [direction, setDirection] = useState('TD');
   const nodes = useMemo(() => buildAnswerGraph(text || ''), [text]);
-  const [zoom, setZoom] = useState(1);
-  const clampZoom = (value) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
+  const definition = useMemo(() => answerGraphToMermaid(nodes, direction), [nodes, direction]);
 
-  const renderNode = (node) => (
-    <li key={node.id} className={`md-graph-node is-${node.type}`}>
-      <span className="md-graph-label">{node.text}</span>
-      {node.children.length > 0 && (
-        <ul className="md-graph-children">{node.children.map(renderNode)}</ul>
-      )}
-    </li>
+  if (!nodes.length || !definition) return null;
+
+  const directionToggle = (
+    <button
+      type="button"
+      className="md-graph-dir"
+      aria-label={direction === 'TD' ? 'Afficher horizontalement' : 'Afficher verticalement'}
+      title={direction === 'TD' ? 'Passer en horizontal (LR)' : 'Passer en vertical (TD)'}
+      onClick={() => setDirection((d) => (d === 'TD' ? 'LR' : 'TD'))}
+    >
+      {direction === 'TD' ? 'TD' : 'LR'}
+    </button>
   );
 
-  if (!nodes.length) return null;
-
   return (
-    <div
-      className="md-graph"
-      role="region"
-      aria-label="Structure de la réponse"
-      onWheel={(event) => {
-        if (!event.ctrlKey && !event.metaKey) return;
-        event.preventDefault();
-        setZoom((current) => clampZoom(current - event.deltaY * 0.002));
-      }}
-    >
-      <div className="md-graph-controls" role="group" aria-label="Zoom du graphe">
-        <button type="button" aria-label="Zoomer moins" onClick={() => setZoom((z) => clampZoom(z - 0.15))}>
-          <FiMinus aria-hidden="true" />
-        </button>
-        <button type="button" aria-label="Zoom à 100 %" onClick={() => setZoom(1)}>
-          {Math.round(zoom * 100)} %
-        </button>
-        <button type="button" aria-label="Zoomer plus" onClick={() => setZoom((z) => clampZoom(z + 0.15))}>
-          <FiPlus aria-hidden="true" />
-        </button>
-      </div>
-      <div className="md-graph-viewport">
-        <ul
-          className="md-graph-roots"
-          style={{ transform: `scale(${zoom})`, transformOrigin: '0 0', width: `${100 / zoom}%` }}
-        >
-          {nodes.map(renderNode)}
-        </ul>
-      </div>
+    <div className="md-graph" role="region" aria-label="Graphe de la réponse">
+      <MermaidArtifact code={definition} title="Structure de la réponse" headerExtra={directionToggle} />
     </div>
   );
 }
