@@ -245,7 +245,14 @@ export default function ExplorerConnectModal({ open, userEmail, onClose }) {
         <details style={{ fontSize: 13, opacity: 0.9 }}>
           <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Instructions de connexion par système</summary>
           <ul style={{ paddingLeft: 18, marginTop: 8, lineHeight: 1.5 }}>
-            <li><strong>macOS (Finder)</strong> : <code>Cmd + K</code> → collez <code>{davUrl}</code> → saisissez votre email et votre token.</li>
+            <li>
+              <strong>macOS (Finder)</strong> : <code>Cmd + K</code> → collez <code>{davUrl}</code> → saisissez votre email et votre token.
+              <div style={{ marginTop: 6 }}>
+                <a href="/downloads/install-enise-finder-actions.command" download className="btn-secondary" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, textDecoration: 'none' }}>
+                  Installer les Actions rapides Finder (clic droit hors ligne)
+                </a>
+              </div>
+            </li>
             <li><strong>Windows (Explorateur)</strong> : « Ce PC » → « Connecter un lecteur réseau » → collez <code>{davUrl}</code> → identifiants email + token.</li>
             <li><strong>Linux (Nautilus / Dolphin)</strong> : « Autres emplacements » → <code>{davUrl.replace(/^https:/, 'davs:').replace(/^http:/, 'dav:')}</code>.</li>
           </ul>
