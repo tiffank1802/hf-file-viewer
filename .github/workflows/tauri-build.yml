@@ -400,14 +400,24 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: node scripts/build-desktop.mjs --bundles appimage,deb --ci
       - name: Collect Linux artifacts
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
           mkdir -p artifacts
-          image=$(find src-tauri/target/release/bundle/appimage -name '*.AppImage' -print -quit)
-          deb=$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)
+          ls -lh src-tauri/target/release/bundle/appimage || true
+          image=$(find src-tauri/target/release/bundle/appimage -type f -name '*.AppImage' -print -quit)
+          deb=$(find src-tauri/target/release/bundle/deb -type f -name '*.deb' -print -quit)
           test -n "$image" && test -n "$deb"
           cp "$image" artifacts/ENISE-Docs-linux-x64.AppImage
           cp "$deb" artifacts/ENISE-Docs-linux-x64.deb
-          if [ -f "$image.sig" ]; then cp "$image.sig" artifacts/ENISE-Docs-linux-x64.AppImage.sig; fi
+          sig=$(find src-tauri/target/release/bundle/appimage -type f \( -name '*.AppImage.sig' -o -name '*.AppImage.tar.gz.sig' \) -print -quit)
+          if [ -n "$sig" ]; then
+            cp "$sig" artifacts/ENISE-Docs-linux-x64.AppImage.sig
+          elif [ "$HAS_SIGNING_KEY" = "true" ]; then
+            echo "::error::Signature updater Linux introuvable dans src-tauri/target/release/bundle/appimage"
+            exit 1
+          fi
+          ls -lh artifacts/
       - uses: actions/upload-artifact@v7
         with:
           name: enise-docs-linux-x64
