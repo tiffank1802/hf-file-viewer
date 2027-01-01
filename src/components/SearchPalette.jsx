@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FiArrowRight, FiClock, FiCommand, FiHeart, FiLoader, FiSearch, FiWifiOff, FiX } from 'react-icons/fi';
 import { FEATURED_SPACES } from '../config';
-import { applyFolderCounts, formatBytes, formatCount, formatFolderCount, getName, normalizeBucketItem, searchItems } from '../utils/files';
+import { applyFolderCounts, dedupeSearchResults, fixMojibake, formatBytes, formatCount, formatDate, formatFolderCount, getName, isStudentVisibleFile, normalizeBucketItem, searchItems } from '../utils/files';
 import { DEFAULT_FILTERS, hasExplorerFilters, normalizeFilters, searchExplorerCatalog } from '../utils/explorerPersonal';
 import { FileTypeIcon } from './Icons';
 
@@ -68,18 +68,23 @@ export default function SearchPalette({
   useEffect(() => { if (saving) saveRef.current?.focus(); }, [saving]);
   const counts = catalog?.counts;
   const indexItems = useMemo(() => {
-    const merged = new Map((catalog?.items ?? EMPTY).map((item) => [item.path, item]));
+    const merged = new Map((catalog?.items ?? EMPTY).filter(isStudentVisibleFile).map((item) => [item.path, item]));
     // The live folder can contain new or empty folders not in the index yet.
-    for (const item of library.items) merged.set(item.path, item);
+    for (const item of library.items) {
+      if (isStudentVisibleFile(item)) merged.set(item.path, item);
+    }
     return [...merged.values()];
   }, [catalog?.items, library.items]);
   const featured = useMemo(() => FEATURED_SPACES.map((space) => normalizeBucketItem({ type: 'directory', path: space.path })), []);
   const labels = personal?.labels ?? NO_LABELS;
   const base = mode === 'favorites' ? favoriteItems : personal.recent;
   const hasFilters = hasExplorerFilters(filters);
-  const results = useMemo(() => applyFolderCounts(isSearch
-    ? query.trim() || hasFilters ? searchExplorerCatalog(indexItems, query, filters, labels) : featured
-    : query.trim() ? searchItems(base, query, 60) : base, counts), [base, counts, featured, filters, hasFilters, indexItems, isSearch, labels, query]);
+  const results = useMemo(() => {
+    const raw = applyFolderCounts(isSearch
+      ? query.trim() || hasFilters ? searchExplorerCatalog(indexItems, query, filters, labels) : featured
+      : query.trim() ? searchItems(base, query, 60) : base, counts);
+    return isSearch && (query.trim() || hasFilters) ? dedupeSearchResults(raw) : raw;
+  }, [base, counts, featured, filters, hasFilters, indexItems, isSearch, labels, query]);
   const folders = [...new Set([library.path, filters.folder].filter(Boolean))];
   const currentSearch = personal.searches.find((entry) => entry.id === savedId);
   const title = mode === 'favorites' ? 'Mes favoris' : mode === 'recent' ? 'Récents' : currentSearch?.label || (query.trim() ? `Résultats pour « ${query.trim()} »` : hasFilters ? 'Résultats filtrés' : 'Accès rapides');
@@ -142,7 +147,9 @@ export default function SearchPalette({
           {isSearch && <span>
             {catalog?.loading && <><FiLoader className="spinning" aria-hidden="true" /> Indexation…</>}
             {!catalog?.loading && catalog?.source === 'fallback' && <><FiWifiOff aria-hidden="true" /> Index local</>}
-            {!catalog?.loading && catalog?.source !== 'fallback' && `${formatCount(indexItems.length)} éléments indexés`}
+            {!catalog?.loading && catalog?.source !== 'fallback' && (query.trim() || hasFilters
+              ? `${formatCount(results.length)} résultat${results.length > 1 ? 's' : ''}`
+              : `${formatCount(indexItems.length)} ressources`)}
           </span>}
         </div>
         {message && <p className="finder-search-filters" role="status">{message}</p>}
@@ -157,16 +164,23 @@ export default function SearchPalette({
             }}>
               <span className={`search-result-icon kind-${item.kind}`}><FileTypeIcon kind={item.kind} size={25} /></span>
               <span className="search-result-copy">
-                <strong>{item.name || getName(item.path)}</strong>
-                <small>{item.path.includes('/') ? item.path.slice(0, item.path.lastIndexOf('/')) : 'Racine de la bibliothèque'}</small>
+                <strong>{fixMojibake(item.name || getName(item.path))}</strong>
+                <small>
+                  {fixMojibake(item.path.includes('/') ? item.path.slice(0, item.path.lastIndexOf('/')) : 'Racine de la bibliothèque')}
+                  {item.alsoIn?.length > 0 ? ` · aussi dans ${fixMojibake(item.alsoIn[0])}${item.alsoIn.length > 1 ? ` (+${item.alsoIn.length - 1})` : ''}` : ''}
+                </small>
               </span>
-              <span className="search-result-meta">{item.type === 'directory' ? formatFolderCount(item, catalog?.loading) : formatBytes(item.size)}</span>
+              <span className="search-result-meta">
+                {item.type === 'directory'
+                  ? formatFolderCount(item, catalog?.loading)
+                  : `${formatBytes(item.size)}${item.mtime ? ` · ${formatDate(item.mtime)}` : ''}`}
+              </span>
               <FiArrowRight className="result-arrow" aria-hidden="true" />
             </button>
           )) : (
             <div className="search-empty">
               <span><FiSearch aria-hidden="true" /></span><h3>{emptyText}</h3>
-              <p>{mode === 'favorites' && !base.length ? 'Connectez-vous pour retrouver les favoris de votre compte.' : mode === 'recent' && !base.length ? 'Les dossiers et fichiers ouverts apparaîtront ici.' : 'Essayez un autre mot ou retirez un filtre.'}</p>
+              <p>{mode === 'favorites' && !base.length ? 'Connecte-toi pour retrouver tes favoris.' : mode === 'recent' && !base.length ? 'Les dossiers et fichiers ouverts apparaîtront ici.' : 'Essaie un autre mot ou retire un filtre.'}</p>
             </div>
           )}
         </div>

@@ -82,7 +82,7 @@ export default function AutodeskViewer({ file }) {
         setMessage('Modèle 3D chargé.');
       } catch (loadError) {
         console.error('Cannot load Autodesk model', loadError);
-        setError('Le modèle 3D n’a pas pu être affiché. Téléchargez le fichier pour le consulter.');
+        setError('Le modèle 3D n’a pas pu être affiché. Télécharge le fichier pour le lire.');
       }
     };
 
@@ -99,8 +99,8 @@ export default function AutodeskViewer({ file }) {
       const detail = [viewerErrorCode, viewerErrorMessage].filter(Boolean).join(' — ');
       setError(
         detail
-          ? `Le modèle 3D n’est pas disponible (Autodesk : ${detail}). Téléchargez le fichier pour le consulter.`
-          : 'Le modèle 3D n’est pas disponible. Téléchargez le fichier pour le consulter.',
+          ? `Le modèle 3D n’est pas disponible (Autodesk : ${detail}). Télécharge le fichier pour le lire.`
+          : 'Le modèle 3D n’est pas disponible. Télécharge le fichier pour le lire.',
       );
     };
 
@@ -238,7 +238,7 @@ export default function AutodeskViewer({ file }) {
         })
         .catch((pollError) => {
           if (pollError.name === 'AbortError' || disposed) return;
-          setError('La conversion 3D n’a pas pu être suivie. Téléchargez le fichier pour le consulter.');
+          setError('La conversion 3D n’a pas pu être suivie. Télécharge le fichier pour le lire.');
         });
     };
 
@@ -256,7 +256,7 @@ export default function AutodeskViewer({ file }) {
         if (!response.ok) {
           setError(
             payload.status === 'not-configured'
-              ? 'Autodesk APS n’est pas configuré sur ce site. Téléchargez le fichier pour le consulter.'
+              ? 'Autodesk APS n’est pas configuré sur ce site. Télécharge le fichier pour le lire.'
               : (payload.error || 'La préparation 3D a échoué.'),
           );
           return;
@@ -273,7 +273,7 @@ export default function AutodeskViewer({ file }) {
         pollStatus();
       } catch {
         if (disposed) return;
-        setError('Le service 3D Autodesk est indisponible. Téléchargez le fichier pour le consulter.');
+        setError('Le service 3D Autodesk est indisponible. Télécharge le fichier pour le lire.');
       }
     };
 

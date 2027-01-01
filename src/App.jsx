@@ -361,7 +361,7 @@ export default function App() {
             <div className="section-heading-row library-intro">
               <div>
                 <span className="section-kicker">La bibliothèque</span>
-                <h2>Explorez toutes les ressources</h2>
+                <h2>Toutes les ressources</h2>
               </div>
               <p>Naviguez par année, semestre ou matière. Ouvrez un aperçu avant de télécharger.</p>
             </div>

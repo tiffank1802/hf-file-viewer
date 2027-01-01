@@ -790,7 +790,7 @@ const ReaderAssistant = forwardRef(function ReaderAssistant({
         )}
         {messages.length === 0 && (
           <div className="reader-assistant-empty">
-            <strong>{ready ? 'Posez votre question' : 'Assistant indisponible'}</strong>
+            <strong>{ready ? 'Pose ta question' : 'Assistant indisponible'}</strong>
             <p>{pdfMode
               ? (ready ? 'Sélectionnez un passage dans le PDF ou posez une question sur les pages indexées.' : 'La version du PDF doit être vérifiée avant l’envoi.')
               : (ready ? 'Demandez une explication ancrée dans les sections et pages structurées.' : 'La structure de ce document doit être disponible avant l’envoi.')}</p>

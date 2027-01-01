@@ -46,15 +46,15 @@ export default function Hero({ onOpenSearch, onOpenDownload, navigate, catalog, 
         <button className="hero-search" type="button" onClick={onOpenSearch}>
           <span className="hero-search-icon"><FiSearch aria-hidden="true" /></span>
           <span className="hero-search-copy">
-            <strong>Que voulez-vous réviser ?</strong>
+            <strong>Que veux-tu réviser ?</strong>
             <small>Ex. thermique, calcul tensoriel, TOEIC…</small>
           </span>
           <span className="hero-search-action">Chercher <FiArrowRight aria-hidden="true" /></span>
         </button>
 
-        <div className="hero-trust" aria-label="Infrastructure technique">
+        <div className="hero-trust" aria-label="Informations du projet">
           <span><FiCloud aria-hidden="true" /> Bibliothèque ENISE</span>
-          <span><FiShield aria-hidden="true" /> Cache Cloudflare</span>
+          <span><FiShield aria-hidden="true" /> Projet étudiant indépendant</span>
           {!inTauri && onOpenDownload && (
             <button type="button" className="hero-app-pill" onClick={onOpenDownload}>
               <FiDownload aria-hidden="true" />
@@ -91,11 +91,10 @@ export default function Hero({ onOpenSearch, onOpenDownload, navigate, catalog, 
             <div className="showcase-brand">
               <span className="showcase-brand-icon"><FiBookOpen aria-hidden="true" /></span>
               <div>
-                <strong>À portée de main</strong>
+                <strong>Tes cours</strong>
                 <small>Ressources étudiantes</small>
               </div>
             </div>
-            <span className="sync-pill"><span /> Synchronisé</span>
           </div>
 
           <button className="featured-document" type="button" onClick={() => navigate('GM/3A GM/S5/Calcul Tensoriel')}>
@@ -103,7 +102,7 @@ export default function Hero({ onOpenSearch, onOpenDownload, navigate, catalog, 
             <span>
               <small>CALCUL TENSORIEL · PDF</small>
               <strong>Poly.pdf</strong>
-              <em>787 Ko · Ajouté aujourd’hui</em>
+              <em>Cours complet · GM S5</em>
             </span>
             <FiArrowRight aria-hidden="true" />
           </button>
@@ -123,13 +122,10 @@ export default function Hero({ onOpenSearch, onOpenDownload, navigate, catalog, 
 
           <div className="showcase-note">
             <span className="note-check"><FiCheck aria-hidden="true" /></span>
-            <p><strong>Prêt pour votre prochaine session.</strong><br />Le contenu populaire est servi depuis le cache le plus proche.</p>
+            <p><strong>Prêt pour ta prochaine session.</strong><br />Retrouve tes cours, TD et annales sans perdre de temps.</p>
           </div>
         </div>
 
-        <div className="floating-tag floating-tag-top">
-          <FiCloud aria-hidden="true" /> <span><strong>Edge cache</strong><small>moins d’appels API</small></span>
-        </div>
         <div className="floating-tag floating-tag-bottom">
           <span><strong>De Yaoundé à Lyon</strong><small>le savoir circule</small></span>
         </div>

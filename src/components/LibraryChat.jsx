@@ -495,11 +495,6 @@ export default function LibraryChat({
     || null;
   const engineName = (id) => providers.find((item) => item.id === id)?.label || id || 'le moteur';
   const modelName = (id) => modelOptions.find((item) => item.id === id)?.label || id;
-  const engineLabel = statusError
-    ? 'Hors ligne'
-    : activeOption
-      ? activeOption.label
-      : 'Bibliothèque';
 
   return (
     <>
@@ -523,44 +518,75 @@ export default function LibraryChat({
               <p>{activeDocument?.name || (path ? `Dossier ouvert : ${path}` : 'Toute la bibliothèque')}</p>
             </div>
             {statusError ? (
-              <span className="library-chat-pill">{statusError ? 'Hors ligne' : engineLabel}</span>
+              <span className="library-chat-pill">Hors ligne</span>
             ) : (
-              <label className="library-chat-model">
-                <span className="sr-only">Modèle de la requête</span>
-                <select
-                  value={currentModel ? `${currentModel.providerId}|${currentModel.id}` : ''}
-                  disabled={busy}
-                  onChange={(event) => {
-                    const raw = event.target.value;
-                    const sep = raw.indexOf('|');
-                    if (sep < 1) return;
-                    const providerId = raw.slice(0, sep);
-                    const modelId = raw.slice(sep + 1);
-                    if (!providerId || !modelId) return;
-                    setSelectedProvider(providerId);
-                    setSelectedModel(modelId);
-                    try {
-                      window.localStorage.setItem('enise-chat-provider', providerId);
-                      window.localStorage.setItem('enise-chat-model', modelId);
-                    } catch {
-                      // stockage indisponible
-                    }
-                  }}
-                >
-                  {enabledProviders.length === 0 && <option value="">Bibliothèque</option>}
-                  {enabledProviders.map((provider) => (
-                    <optgroup key={provider.id} label={provider.label}>
-                      {modelOptions
-                        .filter((item) => item.providerId === provider.id)
-                        .map((item) => (
-                          <option key={`${provider.id}|${item.id}`} value={`${provider.id}|${item.id}`}>
-                            {item.label}
-                          </option>
+              <div className="library-chat-mode-wrap">
+                <div className="library-chat-mode-toggle" role="group" aria-label="Mode de réponse">
+                  {(() => {
+                    const fastOption = modelOptions.find((item) => !item.reasoning) || modelOptions[0];
+                    const deepOption = modelOptions.find((item) => item.reasoning) || modelOptions[modelOptions.length - 1];
+                    const isDeep = Boolean(currentModel?.reasoning) || (deepOption && fastOption && deepOption.id !== fastOption.id && currentModel?.id === deepOption.id);
+                    const applyOption = (opt) => {
+                      if (!opt) return;
+                      setSelectedProvider(opt.providerId);
+                      setSelectedModel(opt.id);
+                      try {
+                        window.localStorage.setItem('enise-chat-provider', opt.providerId);
+                        window.localStorage.setItem('enise-chat-model', opt.id);
+                      } catch {
+                        // stockage indisponible
+                      }
+                    };
+                    return (
+                      <>
+                        <button type="button" aria-pressed={!isDeep} disabled={busy || !fastOption} onClick={() => applyOption(fastOption)}>Rapide</button>
+                        <button type="button" aria-pressed={isDeep} disabled={busy || !deepOption} onClick={() => applyOption(deepOption)}>Détaillé</button>
+                      </>
+                    );
+                  })()}
+                </div>
+                {modelOptions.length > 0 && (
+                  <details className="library-chat-advanced">
+                    <summary>Avancé</summary>
+                    <label className="library-chat-model">
+                      <span className="sr-only">Modèle avancé</span>
+                      <select
+                        value={currentModel ? `${currentModel.providerId}|${currentModel.id}` : ''}
+                        disabled={busy}
+                        onChange={(event) => {
+                          const raw = event.target.value;
+                          const sep = raw.indexOf('|');
+                          if (sep < 1) return;
+                          const providerId = raw.slice(0, sep);
+                          const modelId = raw.slice(sep + 1);
+                          if (!providerId || !modelId) return;
+                          setSelectedProvider(providerId);
+                          setSelectedModel(modelId);
+                          try {
+                            window.localStorage.setItem('enise-chat-provider', providerId);
+                            window.localStorage.setItem('enise-chat-model', modelId);
+                          } catch {
+                            // stockage indisponible
+                          }
+                        }}
+                      >
+                        {enabledProviders.length === 0 && <option value="">Bibliothèque</option>}
+                        {enabledProviders.map((provider) => (
+                          <optgroup key={provider.id} label={provider.label}>
+                            {modelOptions
+                              .filter((item) => item.providerId === provider.id)
+                              .map((item) => (
+                                <option key={`${provider.id}|${item.id}`} value={`${provider.id}|${item.id}`}>
+                                  {item.label}
+                                </option>
+                              ))}
+                          </optgroup>
                         ))}
-                    </optgroup>
-                  ))}
-                </select>
-              </label>
+                      </select>
+                    </label>
+                  </details>
+                )}
+              </div>
             )}
             <button type="button" onClick={() => setOpen(false)} aria-label="Fermer l’assistant">
               <FiX aria-hidden="true" />

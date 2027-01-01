@@ -102,10 +102,10 @@ export default function RecommendationsRail({ onOpenItem }) {
   };
 
   return (
-    <section className="recommendations-rail" aria-label="Recommandations pour vous">
+    <section className="recommendations-rail" aria-label="Pour toi">
       <div className="section-heading-row">
         <div>
-          <h2>Recommandations pour vous</h2>
+          <h2>Pour toi</h2>
         </div>
         <button
           className="reco-optout-toggle"

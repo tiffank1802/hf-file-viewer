@@ -61,7 +61,7 @@ export default function ShareCadViewer({ file }) {
       <p className="sharecad-fallback">
         Si le chargement ne se termine pas, ShareCAD ne sait pas convertir ce fichier.{' '}
         <a href={fileProxyUrl(file.path, true)} download>
-          Téléchargez-le
+          Télécharge-le
         </a>{' '}
         pour l’ouvrir dans un logiciel CAO.
       </p>

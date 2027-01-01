@@ -200,7 +200,7 @@ export default function UrlViewer({ file }) {
           {targetInfo.kind === 'onenote-app' && (
             <p className="url-hint">
               Ce lien applicatif ouvre le bloc-notes dans Microsoft OneNote
-              installé sur votre appareil.
+              installé sur ton appareil.
             </p>
           )}
           {previewLoading && <p className="url-loading">Récupération de l’aperçu du lien…</p>}

@@ -24,7 +24,7 @@ export default function AnnotationPanel({
     return (
       <div className="reader-annotation-empty">
         <strong>Annotations privées</strong>
-        <p>Connectez-vous pour conserver vos surlignages et vos notes entre deux visites.</p>
+        <p>Connecte-toi pour conserver tes surlignages et tes notes entre deux visites.</p>
         <button type="button" onClick={onRequireAuth}><FiLogIn aria-hidden="true" /> Se connecter</button>
       </div>
     );

@@ -20,7 +20,7 @@ export default function CategoryGrid({ navigate, prefetch, catalog, cards = [] }
       <div className="section-heading-row">
         <div>
           <span className="section-kicker">Accès rapide</span>
-          <h2 id="featured-title">Choisissez votre espace</h2>
+          <h2 id="featured-title">Choisis ton espace</h2>
         </div>
         <p>Les parcours les plus consultés, accessibles en un clic.</p>
       </div>

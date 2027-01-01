@@ -27,7 +27,7 @@ export default function ExplorerConnectModal({ open, userEmail, onClose }) {
       const res = await fetch('/api/auth/dav-tokens', { credentials: 'include' });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data?.error || 'Impossible de charger vos accès.');
+        setError(data?.error || 'Impossible de charger tes accès.');
         return;
       }
       setEnabled(data?.enabled !== false);
@@ -130,7 +130,7 @@ export default function ExplorerConnectModal({ open, userEmail, onClose }) {
         </div>
 
         <p style={{ marginTop: 0, opacity: 0.85, fontSize: 14 }}>
-          Montez la bibliothèque ENISE Docs directement dans votre Finder, Explorateur Windows ou Nautilus sans rien stocker localement. Vos modifications restent privées dans votre compte.
+          Monte la bibliothèque ENISE Docs dans ton Finder, Explorateur Windows ou Nautilus sans rien stocker en local. Tes modifications restent privées dans ton compte.
         </p>
 
         <div style={{ marginBottom: 16 }}>
@@ -246,14 +246,14 @@ export default function ExplorerConnectModal({ open, userEmail, onClose }) {
           <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Instructions de connexion par système</summary>
           <ul style={{ paddingLeft: 18, marginTop: 8, lineHeight: 1.5 }}>
             <li>
-              <strong>macOS (Finder)</strong> : <code>Cmd + K</code> → collez <code>{davUrl}</code> → saisissez votre email et votre token.
+              <strong>macOS (Finder)</strong> : <code>Cmd + K</code> → colle <code>{davUrl}</code> → saisis ton email et ton token.
               <div style={{ marginTop: 6 }}>
                 <a href="/downloads/install-enise-finder-actions.command" download className="btn-secondary" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, textDecoration: 'none' }}>
                   Installer les Actions rapides Finder (clic droit hors ligne)
                 </a>
               </div>
             </li>
-            <li><strong>Windows (Explorateur)</strong> : « Ce PC » → « Connecter un lecteur réseau » → collez <code>{davUrl}</code> → identifiants email + token.</li>
+            <li><strong>Windows (Explorateur)</strong> : « Ce PC » → « Connecter un lecteur réseau » → colle <code>{davUrl}</code> → identifiants email + token.</li>
             <li><strong>Linux (Nautilus / Dolphin)</strong> : « Autres emplacements » → <code>{davUrl.replace(/^https:/, 'davs:').replace(/^http:/, 'dav:')}</code>.</li>
           </ul>
         </details>

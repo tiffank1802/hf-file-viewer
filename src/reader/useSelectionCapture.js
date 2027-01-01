@@ -35,7 +35,7 @@ export function useSelectionCapture({ mode, pdfRevision, pdfRef, pdfIndexPages, 
     const quote = browserSelection.toString().replace(/\s+/g, ' ').trim();
     if (quote.length < 2) return;
     if (Array.from(quote).length > MAX_SELECTION_CHARS) {
-      setError('La sélection dépasse 2 000 caractères. Choisissez un passage plus court.');
+      setError('La sélection dépasse 2 000 caractères. Choisis un passage plus court.');
       return;
     }
     setError('');
@@ -103,14 +103,14 @@ export function useSelectionCapture({ mode, pdfRevision, pdfRef, pdfIndexPages, 
       pageTexts.push(pdfIndexPages?.get(pageNumber) || textLayer.innerText || textLayer.textContent || '');
     }
     if (segments.reduce((count, item) => count + item.quads.length, 0) > MAX_SELECTION_ZONES) {
-      setError('La sélection contient plus de 32 zones. Choisissez un passage plus court.');
+      setError('La sélection contient plus de 32 zones. Choisis un passage plus court.');
       return;
     }
     const anchor = buildPdfSelectionAnchor({
       quote: quotes.join(' '), segments, sourceRevision: pdfRevision, pageText: pageTexts.join(' '),
     });
     if (!anchor) {
-      setError('Cette sélection ne peut pas être ancrée. Choisissez un passage plus court.');
+      setError('Cette sélection ne peut pas être ancrée. Choisis un passage plus court.');
       return;
     }
     onSelect({ anchor, position, focusToolbar });

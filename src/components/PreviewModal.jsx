@@ -78,7 +78,7 @@ function DownloadPrompt({ file }) {
     <div className="download-prompt">
       <span className={`download-prompt-icon kind-${file.kind}`}><FileTypeIcon kind={file.kind} size={34} /></span>
       <h3>Aperçu non disponible</h3>
-      <p>Ce format s’ouvre mieux dans son application d’origine. Téléchargez le document pour le consulter.</p>
+      <p>Ce format s’ouvre mieux dans son application d’origine. Télécharge le document pour le lire.</p>
       <a href={fileProxyUrl(file.path, true)} download>
         <FiDownload aria-hidden="true" /> Télécharger · {formatBytes(file.size)}
       </a>

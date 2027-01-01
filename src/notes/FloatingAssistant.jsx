@@ -589,7 +589,7 @@ export default function FloatingAssistant({
       <div className="notes-float-log" ref={logRef}>
         {messages.length === 0 ? (
           <div className="notes-float-empty">
-            <strong>Posez votre question</strong>
+            <strong>Pose ta question</strong>
             <p>{documentPath
               ? 'Les réponses sont ancrées dans le PDF associé à ce canvas, avec des citations.'
               : 'Canvas libre : l’assistant répond sans document associé.'}

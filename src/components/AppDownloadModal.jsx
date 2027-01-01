@@ -121,7 +121,7 @@ export default function AppDownloadModal({ open, onClose }) {
         <div className="app-download-featured">
           <p className="app-download-note">
             <FiInfo aria-hidden="true" />
-            <span><strong>Explorer comme dans Finder</strong> · préversion {FINDER_PREVIEW_RELEASE.tag}. Consultez les conditions d’installation pour votre appareil.</span>
+            <span><strong>Explorer comme dans Finder</strong> · préversion {FINDER_PREVIEW_RELEASE.tag}. Vérifie les conditions d’installation pour ton appareil.</span>
           </p>
           <div className="app-download-footer">
             <a href={FINDER_PREVIEW_RELEASE.url} target="_blank" rel="noopener noreferrer" onClick={(event) => handleExternalClick(event, FINDER_PREVIEW_RELEASE.url)}>

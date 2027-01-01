@@ -52,7 +52,6 @@ export default function FinderViewOptions({ settings, views, library }) {
       <summary aria-label="Options de présentation" title="Options de présentation" ref={summary}><FiSliders aria-hidden="true" /></summary>
       <div className="finder-option-panel" role="group" aria-label="Options du Finder">
         <fieldset><legend>Présentation</legend>
-          {choice('osStyle', 'Style d’explorateur', OS_STYLE_LABELS)}
           {choice('view', 'Mode d’affichage', views)}
           {choice('sort', 'Critère de tri', SORT_LABELS)}
           {choice('direction', 'Ordre du tri', DIRECTIONS)}
@@ -95,6 +94,10 @@ export default function FinderViewOptions({ settings, views, library }) {
             <button type="button" disabled={!library.canAddTab} onClick={() => { root.current.open = false; library.addTab(); }}>Nouvel onglet</button>
           </div>
         </fieldset>
+        <details className="finder-advanced-options">
+          <summary>Options avancées</summary>
+          {choice('osStyle', 'Style d’explorateur', OS_STYLE_LABELS)}
+        </details>
       </div>
     </details>
   );

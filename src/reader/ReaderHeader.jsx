@@ -12,14 +12,15 @@ import {
   FiMinus,
   FiMoreHorizontal,
   FiPlus,
+  FiSearch,
   FiSidebar,
   FiX,
 } from 'react-icons/fi';
 
 /**
- * Reader top bar: back button, document title, and one dropdown grouping
- * every other control (infinite-canvas link first, then save status,
- * page/zoom, mode switch, panel toggles and close).
+ * Reader top bar: back button, document title, inline page/zoom/search
+ * controls, and a dropdown grouping secondary actions (infinite-canvas link,
+ * save status, mode switch, panel toggles and close).
  */
 export default function ReaderHeader({
   title,
@@ -38,6 +39,7 @@ export default function ReaderHeader({
   onSelectViewMode,
   onToggleSidebar,
   onToggleAssistant,
+  onOpenSearch,
   onAnnotate,
   onReturnToCanvas,
   saveStatus = null,
@@ -86,6 +88,54 @@ export default function ReaderHeader({
       <div className="reader-title">
         <FiBookOpen aria-hidden="true" />
         <span><strong>{title}</strong><small>{path}</small></span>
+      </div>
+      <div className="reader-header-controls" aria-label="Contrôles de lecture">
+        {pdfView && (
+          <>
+            <div className="reader-page-controls reader-inline-page">
+              <label>
+                <span className="sr-only">Page</span>
+                <input
+                  type="number"
+                  min="1"
+                  max={pageCount || undefined}
+                  value={page}
+                  aria-label="Numéro de page"
+                  onChange={(event) => onPage(event.target.value)}
+                />
+              </label>
+              <span>/ {pageCount || '—'}</span>
+            </div>
+            <div className="reader-page-controls reader-inline-zoom" role="group" aria-label="Zoom">
+              <button
+                type="button"
+                onClick={() => onZoom((value) => Math.max(0.5, value - 0.1))}
+                aria-label="Réduire le zoom"
+                title="Réduire le zoom"
+              >
+                <FiMinus aria-hidden="true" />
+              </button>
+              <span className="reader-zoom-value">{Math.round(zoom * 100)} %</span>
+              <button
+                type="button"
+                onClick={() => onZoom((value) => Math.min(2.2, value + 0.1))}
+                aria-label="Augmenter le zoom"
+                title="Augmenter le zoom"
+              >
+                <FiPlus aria-hidden="true" />
+              </button>
+            </div>
+          </>
+        )}
+        <button
+          type="button"
+          className="reader-search-toggle"
+          onClick={onOpenSearch || onToggleSidebar}
+          aria-label="Rechercher dans le document"
+          title="Rechercher dans le document"
+        >
+          <FiSearch aria-hidden="true" />
+        </button>
       </div>
       <div className="reader-menu-wrap" ref={menuWrapRef}>
         <button
@@ -143,26 +193,7 @@ export default function ReaderHeader({
                 </div>
               </div>
             )}
-            {pdfView ? (
-              <>
-                <div className="reader-menu-row">
-                  <div className="reader-page-controls">
-                    <label>
-                      <span className="sr-only">Page</span>
-                      <input type="number" min="1" max={pageCount || undefined} value={page} onChange={(event) => onPage(event.target.value)} />
-                    </label>
-                    <span>/ {pageCount || '—'}</span>
-                  </div>
-                </div>
-                <div className="reader-menu-row">
-                  <div className="reader-page-controls">
-                    <button type="button" onClick={() => onZoom((value) => Math.max(0.5, value - 0.1))} aria-label="Réduire le zoom"><FiMinus /></button>
-                    <span>{Math.round(zoom * 100)} %</span>
-                    <button type="button" onClick={() => onZoom((value) => Math.min(2.2, value + 0.1))} aria-label="Augmenter le zoom"><FiPlus /></button>
-                  </div>
-                </div>
-              </>
-            ) : (
+            {!pdfView && (
               <div className="reader-menu-row">
                 <span className="reader-structured-label"><FiFileText aria-hidden="true" /> Lecture accessible</span>
               </div>

@@ -46,7 +46,7 @@ function OfficeWebFrame({ file }) {
     return (
       <OfficeFallback
         file={file}
-        message={`Ce fichier (${formatBytes(size)}) dépasse la limite du viewer Microsoft (${formatBytes(MAX_OFFICE_WEB_VIEWER_BYTES)}). Téléchargez-le pour le consulter.`}
+        message={`Ce fichier (${formatBytes(size)}) dépasse la limite du viewer Microsoft (${formatBytes(MAX_OFFICE_WEB_VIEWER_BYTES)}). Télécharge-le pour le lire.`}
       />
     );
   }
@@ -122,7 +122,7 @@ export default function OfficeViewer({ file, embedded = false }) {
     return (
       <OfficeFallback
         file={file}
-        message="Les blocs-notes OneNote (`one`/`onenote`) ne peuvent pas être affichés dans un navigateur. Téléchargez le fichier pour l’ouvrir dans Microsoft OneNote."
+        message="Les blocs-notes OneNote (`one`/`onenote`) ne s’ouvrent pas dans un navigateur. Télécharge le fichier pour l’ouvrir dans Microsoft OneNote."
       />
     );
   }
@@ -151,7 +151,7 @@ export default function OfficeViewer({ file, embedded = false }) {
     return (
       <OfficeFallback
         file={file}
-        message="Aucun aperçu n’est disponible pour ce format sur ce site. Téléchargez le fichier pour le consulter."
+        message="Aucun aperçu disponible pour ce format. Télécharge le fichier pour le lire."
       />
     );
   }

@@ -274,6 +274,74 @@ export function formatCount(value) {
   return new Intl.NumberFormat('fr-FR').format(Number(value));
 }
 
+const MOJIBAKE_MAP = [
+  ['Ã©', 'é'], ['Ã¨', 'è'], ['Ãª', 'ê'], ['Ã«', 'ë'],
+  ['Ã ', 'à'], ['Ã¢', 'â'], ['Ã¤', 'ä'],
+  ['Ã§', 'ç'], ['Ã¹', 'ù'], ['Ã»', 'û'], ['Ã¼', 'ü'],
+  ['Ã®', 'î'], ['Ã¯', 'ï'], ['Ã´', 'ô'], ['Ã¶', 'ö'],
+  ['Ã‰', 'É'], ['Ãˆ', 'È'], ['ÃŠ', 'Ê'], ['Ã€', 'À'],
+  ['Ã‡', 'Ç'], ['Ã”', 'Ô'], ['Ã»', 'û'],
+  ['â€™', '’'], ['â€œ', '“'], ['â€\u009d', '”'], ['â€“', '–'], ['â€”', '—'],
+  ['Â ', ' '], ['Â', ''],
+];
+
+/** Corrige les séquences UTF-8 interprétées en Latin-1 (ex. « corrigÃ© » → « corrigé »). */
+export function fixMojibake(value) {
+  let out = String(value ?? '');
+  if (!/[ÃâÂ]/.test(out)) return out;
+  for (const [bad, good] of MOJIBAKE_MAP) {
+    if (out.includes(bad)) out = out.split(bad).join(good);
+  }
+  return out;
+}
+
+const HIDDEN_STUDENT_EXT = new Set(['bat', 'cmd', 'tmp', 'bak', 'ini', 'ds_store']);
+const HIDDEN_STUDENT_NAMES = new Set(['thumbs.db', 'desktop.ini', '.ds_store', '.keep', '.project_cache']);
+
+/** Masque les fichiers techniques / système de la recherche étudiante. */
+export function isStudentVisibleFile(item) {
+  if (!item?.path) return false;
+  const parts = String(item.path).split('/');
+  for (const part of parts) {
+    const low = part.toLowerCase();
+    if (HIDDEN_STUDENT_NAMES.has(low)) return false;
+    if (low === '.git' || low === '.project_cache' || low === '__macosx') return false;
+  }
+  if (item.type === 'directory') return true;
+  const name = parts.at(-1) || '';
+  const lowName = name.toLowerCase();
+  if (name.startsWith('.')) return false;
+  const dot = lowName.lastIndexOf('.');
+  const ext = dot > 0 ? lowName.slice(dot + 1) : '';
+  if (HIDDEN_STUDENT_EXT.has(ext)) return false;
+  if (ext === 'xml' && /(rels|content_types|manifest|project|settings|config)/i.test(lowName)) return false;
+  return true;
+}
+
+/** Déduplique les fichiers identiques (même nom normalisé + même taille). */
+export function dedupeSearchResults(items) {
+  const seen = new Map();
+  const out = [];
+  for (const item of items || []) {
+    if (item?.type === 'directory' || !Number(item?.size)) {
+      out.push(item);
+      continue;
+    }
+    const cleanName = fixMojibake(item.name || item.path.split('/').pop() || '').toLowerCase().trim();
+    const key = `${cleanName}::${item.size}`;
+    const dir = item.path.includes('/') ? item.path.slice(0, item.path.lastIndexOf('/')) : 'Racine';
+    const existing = seen.get(key);
+    if (existing) {
+      if (dir && !existing.alsoIn.includes(dir)) existing.alsoIn.push(dir);
+      continue;
+    }
+    const entry = { ...item, alsoIn: [] };
+    seen.set(key, entry);
+    out.push(entry);
+  }
+  return out;
+}
+
 /**
  * Libellé d’effectif d’un dossier dans les listes.
  *

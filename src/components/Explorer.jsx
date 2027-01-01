@@ -5,7 +5,7 @@ import {
 } from 'react-icons/fi';
 import { huggingFaceFolderUrl } from '../services/api';
 import { useOfflineFiles } from '../hooks/useOfflineFiles';
-import { displayExplorerName, OS_STYLE_LABELS, resolveExplorerOs, selectExplorerItem, SORT_LABELS, sortExplorerItems } from '../utils/explorer';
+import { displayExplorerName, resolveExplorerOs, selectExplorerItem, SORT_LABELS, sortExplorerItems } from '../utils/explorer';
 import { groupExplorerItems } from '../utils/explorerGroups';
 import { applyFolderCounts, formatBytes, getBreadcrumbs, getName, parentPath } from '../utils/files';
 import EntryActions from './explorer/EntryActions';
@@ -306,14 +306,6 @@ export default function Explorer(props) {
           </button>
           </div>
         </div>
-        <div className="finder-ribbon-group" role="group" aria-label="Style d’explorateur">
-          <span className="finder-ribbon-label" aria-hidden="true">Style OS</span>
-          <div className="finder-preferences">
-            <select value={preferences.osStyle} aria-label="Style d’explorateur" title="Expérience explorateur" onChange={(event) => setPreference('osStyle', event.target.value)}>
-              {Object.entries(OS_STYLE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
-          </div>
-        </div>
         <div className="finder-ribbon-group" role="group" aria-label="Présentation et actions">
           <span className="finder-ribbon-label" aria-hidden="true">Présentation</span>
           <div className="finder-preferences">
@@ -342,7 +334,7 @@ export default function Explorer(props) {
               <button type="button" aria-label="Fermer" onClick={() => setOfflineOpen(false)}><FiX aria-hidden="true" /></button>
             </div>
           </div>
-          {offline.stats.quotaWarning && <p className="finder-offline-quota-warn" role="alert">Attention : votre stockage local dépasse 80 % du quota navigateur.</p>}
+          {offline.stats.quotaWarning && <p className="finder-offline-quota-warn" role="alert">Attention : ton stockage local dépasse 80 % du quota navigateur.</p>}
           {offline.offlineItems.length === 0 ? (
             <p className="finder-tag-message">Aucun fichier enregistré. Utilisez « Rendre disponible hors ligne » sur un fichier ou un dossier (max 100 Mo / fichier).</p>
           ) : (

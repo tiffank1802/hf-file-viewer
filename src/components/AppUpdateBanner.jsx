@@ -146,7 +146,7 @@ export default function AppUpdateBanner({ suspended = false }) {
   const status = {
     downloading: 'Préparation de la mise à jour signée en arrière-plan…',
     ready: suspended ? 'Mise à jour prête. Fermez le document ou le panneau en cours avant de l’appliquer.'
-      : `Version ${offer?.version} prête à être appliquée. Enregistrez votre travail avant de continuer.`,
+      : `Version ${offer?.version} prête. Enregistre ton travail avant de redémarrer.`,
     installing: 'Application de la mise à jour…',
     installed: 'Mise à jour appliquée. Fermez puis rouvrez l’application pour utiliser la nouvelle version.',
     'download-error': 'Impossible de préparer la mise à jour signée. Réessayez ou consultez les versions publiées.',
@@ -155,8 +155,8 @@ export default function AppUpdateBanner({ suspended = false }) {
   const message = installed || (activeOffer?.kind === 'signed' && phase) ? status[phase] : (activeOffer
     ? `${activeOffer.kind === 'preview' ? 'Nouvelle préversion' : 'Nouvelle version'} ${inTauri ? `${activeOffer.version} ` : ''}disponible.`
     : checkState === 'checking' ? 'Recherche de mises à jour…'
-      : checkState === 'error' ? 'Impossible de vérifier les mises à jour. Vérifiez votre connexion et réessayez.'
-        : 'Aucune mise à jour disponible sur votre canal.');
+      : checkState === 'error' ? 'Impossible de vérifier les mises à jour. Vérifie ta connexion et réessaie.'
+        : 'Aucune mise à jour disponible.');
   const label = activeOffer?.kind === 'preview' ? 'Télécharger la préversion'
     : activeOffer?.kind === 'release' ? 'Voir la mise à jour'
       : activeOffer?.kind === 'signed' ? (failed ? 'Réessayer' : 'Appliquer la mise à jour') : 'Mettre à jour';
