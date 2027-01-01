@@ -515,21 +515,17 @@ jobs:
       - name: Prepare stable filenames and checksums
         run: node scripts/prepare-app-release.mjs collected-artifacts release-assets
 
-      - name: Add Linux downloads and signed update feed when signatures exist
+      - name: Verify updater signatures and generate signed feed (fail-closed)
         run: |
-          if [ -s collected-artifacts/ENISE-Docs-macos-universal.app.tar.gz.sig ] \
-            && [ -s collected-artifacts/ENISE-Docs-windows-x64-setup.exe.sig ] \
-            && [ -s collected-artifacts/ENISE-Docs-windows-x64.msi.sig ] \
-            && [ -s collected-artifacts/ENISE-Docs-linux-x64.AppImage.sig ]; then
-            node scripts/prepare-updater-manifest.mjs collected-artifacts release-assets v1.0.0
-          else
-            echo "::warning::Signatures absentes : latest.json non régénéré (assets + SHA256SUMS uniquement)."
-            for f in ENISE-Docs-linux-x64.AppImage ENISE-Docs-linux-x64.deb; do
-              test -s "collected-artifacts/$f" || { echo "::error::Artefact Linux manquant : $f"; exit 1; }
-              cp "collected-artifacts/$f" "release-assets/$f"
-              sha256sum "collected-artifacts/$f" | sed "s|collected-artifacts/||" >> release-assets/SHA256SUMS.txt
-            done
-          fi
+          for sig in \
+            collected-artifacts/ENISE-Docs-macos-universal.app.tar.gz.sig \
+            collected-artifacts/ENISE-Docs-windows-x64-setup.exe.sig \
+            collected-artifacts/ENISE-Docs-windows-x64.msi.sig \
+            collected-artifacts/ENISE-Docs-linux-x64.AppImage.sig; do
+            test -s "$sig" || { echo "::error::Signature updater manquante ou vide : $sig — publication annulée."; exit 1; }
+          done
+          node scripts/prepare-updater-manifest.mjs collected-artifacts release-assets v1.0.0
+          test -s release-assets/latest.json || { echo "::error::latest.json non généré."; exit 1; }
           ls -lh release-assets/
 
       - name: Refresh v1.0.0 release assets from this build

@@ -28,9 +28,20 @@
       "csp": "default-src 'self' ipc: http://ipc.localhost eniseapi: http://eniseapi.localhost https://eniseapi.localhost; script-src 'self' 'wasm-unsafe-eval' https://developer.api.autodesk.com; style-src 'self' 'unsafe-inline' https://developer.api.autodesk.com; img-src 'self' asset: http://asset.localhost eniseapi: http://eniseapi.localhost https://eniseapi.localhost data: blob: https:; media-src 'self' eniseapi: http://eniseapi.localhost https://eniseapi.localhost blob: https:; frame-src 'self' eniseapi: http://eniseapi.localhost https://eniseapi.localhost blob: https://view.officeapps.live.com https://developer.api.autodesk.com https://iframe.sharecad.org; connect-src 'self' ipc: http://ipc.localhost eniseapi: http://eniseapi.localhost https://eniseapi.localhost https:; font-src 'self' data: https://developer.api.autodesk.com; worker-src 'self' blob: https://developer.api.autodesk.com; object-src 'none'; base-uri 'self'"
     }
   },
-  "plugins": { "updater": { "pubkey": "", "endpoints": [] } },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA0N0I0NDVCQzg4RTI2OTAKUldTUUpvN0lXMFI3QkFRVGR5MmFkbnV5Mk9hMW80SjNLVjVLc3VYN3ZCUDhSRmp2YnhTdzVmZ2cK",
+      "endpoints": [
+        "https://github.com/tiffank1802/hf-file-viewer/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": "all",
     "category": "Education",
     "publisher": "Centrale Lyon ENISE",
