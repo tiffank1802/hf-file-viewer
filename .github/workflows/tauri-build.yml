@@ -533,7 +533,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release upload v1.0.0 release-assets/* --clobber
-          gh release view v1.0.0 --json body -q .body > /tmp/release-body.md
-          printf '\n\nDernière mise à jour automatique : build %s (%s) depuis master.\n' "${GITHUB_SHA}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> /tmp/release-body.md
-          gh release edit v1.0.0 --notes-file /tmp/release-body.md
+          node scripts/generate-release-notes.mjs v1.0.0 > /tmp/release-body.md
+          printf '\nDernière mise à jour automatique : build `%s` (%s) depuis `master`.\n' "${GITHUB_SHA}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> /tmp/release-body.md
+          gh release edit v1.0.0 --title "ENISE Docs — Dernière version (WebDAV, Multi-OS, Hors ligne, IA Mermaid)" --notes-file /tmp/release-body.md
           gh release view v1.0.0 --json tagName,assets -q '.tagName, (.assets[] | .name)'
