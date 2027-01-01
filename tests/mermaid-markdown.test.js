@@ -4,8 +4,10 @@ import test from 'node:test';
 import {
   answerGraphToMermaid,
   buildAnswerGraph,
+  isSafeReaderAssetUrl,
   parseMarkdownBlocks,
   sanitizeMermaidLabel,
+  tokenizeInline,
 } from '../src/reader/markdownParse.js';
 
 test('sanitizeMermaidLabel neutralise guillemets, crochets, parenthèses, chevrons, pipe et retours ligne', () => {
@@ -65,4 +67,28 @@ test('parseMarkdownBlocks reconnaît mermaid, tableaux GFM et alertes GitHub', (
 
   assert.equal(blocks[2].type, 'blockquote');
   assert.equal(blocks[2].alert, 'warning');
+});
+
+test('isSafeReaderAssetUrl et ![alt](url) n’acceptent QUE /api/reader/asset?', () => {
+  const valid = '/api/reader/asset?path=GM%2Fa.pdf&artifact=art1&asset=fig1.png';
+  assert.equal(isSafeReaderAssetUrl(valid), true);
+  assert.equal(isSafeReaderAssetUrl('http://evil.test/x.png'), false);
+  assert.equal(isSafeReaderAssetUrl('https://evil.test/x.png'), false);
+  assert.equal(isSafeReaderAssetUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeReaderAssetUrl('data:image/svg+xml,<svg/>'), false);
+  assert.equal(isSafeReaderAssetUrl('//evil.test/x.png'), false);
+  assert.equal(isSafeReaderAssetUrl('/api/reader/asset?path=../secret'), false);
+
+  const okTokens = tokenizeInline(`Voir ![Schéma 1](${valid})`);
+  assert.ok(okTokens.some((t) => t.type === 'image' && t.url === valid && t.alt === 'Schéma 1'));
+
+  for (const bad of [
+    'http://evil.test/x.png',
+    'https://evil.test/x.png',
+    'javascript:alert(1)',
+    'data:image/png;base64,AAA',
+  ]) {
+    const tokens = tokenizeInline(`![bad](${bad})`);
+    assert.equal(tokens.some((t) => t.type === 'image'), false, `should reject ${bad}`);
+  }
 });

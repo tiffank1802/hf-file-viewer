@@ -1,5 +1,5 @@
-import { useEffect, useId, useMemo, useState } from 'react';
-import { FiCheck, FiCopy, FiDownload, FiMinus, FiPlus } from 'react-icons/fi';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { FiCheck, FiCopy, FiDownload, FiMaximize2, FiMinus, FiPlus, FiRefreshCw, FiX } from 'react-icons/fi';
 import { FileTypeIcon } from '../components/Icons';
 import { getFileKind } from '../utils/files';
 import { parseChartSpec, sanitizeSvgMarkup } from './markdownParse';
@@ -323,7 +323,53 @@ export function MermaidArtifact({ code, title, headerExtra = null }) {
   const [failed, setFailed] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [modalZoom, setModalZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const dragRef = useRef(null);
+  const modalRef = useRef(null);
+  const expandBtnRef = useRef(null);
   const clampZoom = (value) => Math.min(2.2, Math.max(0.5, value));
+  const clampModalZoom = (value) => Math.min(3, Math.max(0.5, value));
+
+  useEffect(() => {
+    const dialog = modalRef.current;
+    if (!expanded || !dialog) return undefined;
+    if (!dialog.open) dialog.showModal();
+    const trigger = expandBtnRef.current;
+    return () => {
+      if (dialog.open) dialog.close();
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, [expanded]);
+
+  const resetModalView = () => {
+    setModalZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const onStagePointerDown = (event) => {
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, origX: pan.x, origY: pan.y };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    setDragging(true);
+  };
+
+  const onStagePointerMove = (event) => {
+    if (!dragRef.current || dragRef.current.pointerId !== event.pointerId) return;
+    setPan({
+      x: dragRef.current.origX + (event.clientX - dragRef.current.startX),
+      y: dragRef.current.origY + (event.clientY - dragRef.current.startY),
+    });
+  };
+
+  const onStagePointerUp = (event) => {
+    if (!dragRef.current || dragRef.current.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    setDragging(false);
+  };
 
   useEffect(() => {
     if (!codeText) {
@@ -402,6 +448,7 @@ export function MermaidArtifact({ code, title, headerExtra = null }) {
               <button type="button" aria-label="Réinitialiser le zoom" onClick={() => setZoom(1)}>{Math.round(zoom * 100)} %</button>
               <button type="button" aria-label="Zoomer plus" onClick={() => setZoom((z) => clampZoom(z + 0.15))}><FiPlus aria-hidden="true" /></button>
               <button type="button" aria-label="Télécharger le SVG" title="Télécharger SVG" onClick={downloadSvg}><FiDownload aria-hidden="true" /></button>
+              <button ref={expandBtnRef} type="button" aria-label="Agrandir le diagramme" title="Plein écran" onClick={() => { resetModalView(); setExpanded(true); }}><FiMaximize2 aria-hidden="true" /></button>
             </>
           )}
           <button type="button" aria-label="Copier le code Mermaid" title="Copier" onClick={copyCode}>
@@ -427,6 +474,51 @@ export function MermaidArtifact({ code, title, headerExtra = null }) {
             style={{ transform: `scale(${zoom})`, transformOrigin: 'top center' }}
           />
         </div>
+      )}
+      {expanded && svgSrc && (
+        <dialog
+          ref={modalRef}
+          className="md-mermaid-modal"
+          aria-label={`${heading} — plein écran`}
+          onCancel={(event) => { event.preventDefault(); setExpanded(false); }}
+          onClick={(event) => { if (event.target === event.currentTarget) setExpanded(false); }}
+        >
+          <div className="md-mermaid-modal-inner">
+            <div className="md-mermaid-head">
+              <strong className="md-artifact-title">{heading}</strong>
+              <div className="md-mermaid-controls">
+                {headerExtra}
+                <button type="button" aria-label="Zoomer moins" onClick={() => setModalZoom((z) => clampModalZoom(z - 0.25))}><FiMinus aria-hidden="true" /></button>
+                <button type="button" aria-label="Réinitialiser le zoom" onClick={resetModalView}>{Math.round(modalZoom * 100)} %</button>
+                <button type="button" aria-label="Zoomer plus" onClick={() => setModalZoom((z) => clampModalZoom(z + 0.25))}><FiPlus aria-hidden="true" /></button>
+                <button type="button" aria-label="Recentrer le diagramme" title="Recentrer" onClick={resetModalView}><FiRefreshCw aria-hidden="true" /></button>
+                <button type="button" aria-label="Télécharger le SVG" title="Télécharger SVG" onClick={downloadSvg}><FiDownload aria-hidden="true" /></button>
+                <button type="button" aria-label="Copier le code Mermaid" title="Copier" onClick={copyCode}>{copied ? <FiCheck aria-hidden="true" /> : <FiCopy aria-hidden="true" />}</button>
+                <button type="button" aria-label="Fermer le plein écran" title="Fermer" onClick={() => setExpanded(false)}><FiX aria-hidden="true" /></button>
+              </div>
+            </div>
+            <div
+              className={`md-mermaid-modal-stage${dragging ? ' is-dragging' : ''}`}
+              onPointerDown={onStagePointerDown}
+              onPointerMove={onStagePointerMove}
+              onPointerUp={onStagePointerUp}
+              onPointerCancel={onStagePointerUp}
+              onWheel={(event) => {
+                if (!event.ctrlKey && !event.metaKey) return;
+                event.preventDefault();
+                setModalZoom((current) => clampModalZoom(current - event.deltaY * 0.002));
+              }}
+            >
+              <img
+                src={svgSrc}
+                alt={heading}
+                draggable={false}
+                className="md-mermaid-modal-img"
+                style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${modalZoom})` }}
+              />
+            </div>
+          </div>
+        </dialog>
       )}
     </figure>
   );

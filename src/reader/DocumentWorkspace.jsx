@@ -336,7 +336,14 @@ export default function DocumentWorkspace({
     if (mobile) setSidebarOpen(false);
     sessionActions.ask({
       intent: 'summary',
-      question: 'Résume ce document section par section : idées clés, définitions et prérequis, en citant tes sources.',
+      question: [
+        'Fais un résumé structuré façon NotebookLM de ce document en citant tes sources :',
+        '1. ## Vue d’ensemble (synthèse concise en 3-4 phrases)',
+        '2. ## Points clés (liste structurée avec définitions et prérequis)',
+        '3. ## Tableau récapitulatif (colonnes claires en Markdown GFM)',
+        '4. ## Figures & schémas importants (référence les figures du document avec leur URL interne `/api/reader/asset?...` si disponible)',
+        '5. Un callout `> [!IMPORTANT]` pour l’essentiel à retenir.',
+      ].join('\n'),
       scope: 'document',
     });
   }, [mobile, sessionActions, setAssistantOpen, setSidebarOpen]);

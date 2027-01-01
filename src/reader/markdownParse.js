@@ -444,6 +444,21 @@ function tokenizeInternal(text, { allowStrong, allowEmphasis, depth }) {
       }
     }
 
+    // Inline document images ![alt](url): strict whitelist /api/reader/asset? only.
+    if (char === '!' && text[i + 1] === '[') {
+      const img = parseImageAt(text, i);
+      if (img) {
+        if (isSafeReaderAssetUrl(img.url)) {
+          flush();
+          tokens.push({ type: 'image', alt: img.alt, url: img.url });
+        } else {
+          appendBuffer(text.slice(i, img.end), false);
+        }
+        i = img.end;
+        continue;
+      }
+    }
+
     // File markers [[file:path]] and links [label](url). A bucket-file
     // destination becomes a file token; any other safe destination stays
     // a link; unsafe destinations stay as the literal source (kept out
@@ -524,6 +539,26 @@ function findEmphasisClose(text, from, marker) {
     index = text.indexOf(marker, index + 1);
   }
   return -1;
+}
+
+export function isSafeReaderAssetUrl(url) {
+  if (typeof url !== 'string' || !url.startsWith('/api/reader/asset?')) return false;
+  if (hasControlOrSentinel(url)) return false;
+  if (url.includes('..') || url.includes('\\')) return false;
+  return true;
+}
+
+function parseImageAt(text, start) {
+  if (text[start] !== '!' || text[start + 1] !== '[') return null;
+  const altEnd = text.indexOf(']', start + 2);
+  if (altEnd === -1 || text[altEnd + 1] !== '(') return null;
+  const urlEnd = text.indexOf(')', altEnd + 2);
+  if (urlEnd === -1) return null;
+  return {
+    alt: text.slice(start + 2, altEnd),
+    url: text.slice(altEnd + 2, urlEnd).trim(),
+    end: urlEnd + 1,
+  };
 }
 
 function parseLinkAt(text, start) {

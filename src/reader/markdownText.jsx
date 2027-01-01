@@ -3,7 +3,7 @@ import { FiActivity, FiAlertCircle, FiAlertTriangle, FiCheck, FiCopy, FiInfo, Fi
 import CitationLink from '../components/CitationLink';
 import AnswerGraph from './AnswerGraph';
 import { ArtifactRenderer, FileReference } from './artifacts';
-import { groupFileParagraphs, isSafeMarkdownUrl, parseMarkdownBlocks } from './markdownParse';
+import { groupFileParagraphs, isSafeMarkdownUrl, isSafeReaderAssetUrl, parseMarkdownBlocks } from './markdownParse';
 
 const ALERT_META = {
   note: { label: 'Note', Icon: FiInfo },
@@ -296,6 +296,17 @@ function renderInlineTokens(tokens, citationForId, keyPrefix) {
             label={token.label ? restoreCitationMarkers(token.label) : undefined}
           />
         );
+      case 'image':
+        if (isSafeReaderAssetUrl(token.url)) {
+          const alt = restoreCitationMarkers(token.alt || 'Figure du document');
+          return (
+            <figure key={key} className="md-doc-figure">
+              <img src={token.url} alt={alt} loading="lazy" decoding="async" />
+              {token.alt ? <figcaption>{alt}</figcaption> : null}
+            </figure>
+          );
+        }
+        return restoreCitationMarkers(`![${token.alt}](${token.url})`);
       case 'link':
         // The parser only emits safe URLs; re-checking here keeps the
         // renderer safe even if a token is constructed elsewhere.
